@@ -1,4 +1,4 @@
-# Goa-Gen AI MIDI 2.1.0
+# Goa-Gen AI MIDI 2.2.0
 
 Goa trance MIDI generator for Windows x64. VST3 and CLAP instrument with stereo audio and one MIDI output.
 
@@ -11,7 +11,7 @@ Close your DAW, copy `target\bundled\Goa-Gen AI MIDI.vst3` to `C:\Program Files\
 - **Preview** plays the loop while the DAW is stopped. **Host sync** follows the DAW. **M** mutes, **S** solos, and clicking a note plays it.
 - **Drag** beside a track drops only that sound into the DAW, for example just Arp or just Bass. The drag button at the top drops the full loop. **Export** saves a file.
 - **In FL Studio:** drop a single sound on a channel in the Channel rack. Drop the full loop on the empty workspace, answer the save question, then untick **Start new project** in the import window. You get one named channel per sound. The Playlist does not take MIDI files.
-- **Settings** at the top has the skins, tips and the version. Skins: **Original**, **Silver Box**, **Porcelain**, **Graphite** and **Emerald**. All have the same controls, though a few look different: tracks switch on with a light, a slider switch or a tick, and Root key is a knob in Silver Box. In Graphite, click a track to see it in the piano roll. The skin is remembered for every project.
+- **Settings** at the top has the skins, tips, contact links and the version. **Check for updates** asks GitHub (`DakaGoa/G-GoaGen` releases, tags like `v2.2.0`) only when you click it, and never installs anything. Skins: **Original**, **Silver Box**, **Porcelain**, **Graphite** and **Emerald**. All have the same controls, though a few look different: tracks switch on with a light, a slider switch or a tick, and Root key is a knob in Silver Box. In Graphite, click a track to see it in the piano roll. The skin is remembered for every project.
 - The size menu at the top goes from 75% to 300%, as far as your screen allows. **Auto** picks a size for the screen.
 - Hover over a control for a short explanation.
 

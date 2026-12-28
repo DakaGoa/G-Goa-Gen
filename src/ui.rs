@@ -338,6 +338,7 @@ pub struct Panel {
     page: usize,
     checks: [Option<Arc<Mutex<Option<ai::Models>>>>; 3],
     check_task: Option<ai::Task>,
+    update: Option<Arc<Mutex<Option<ai::Update>>>>,
     filter: String,
 }
 
@@ -506,7 +507,7 @@ impl Panel {
                     for (i, (name, tip)) in [
                         ("Skins", "Choose how the plugin looks."),
                         ("Tips", "Short hints for making and moving loops."),
-                        ("About", "See which version is installed."),
+                        ("About", "Version, updates and contact."),
                     ]
                     .into_iter()
                     .enumerate()
@@ -527,7 +528,7 @@ impl Panel {
                         match self.page {
                             0 => skins(ui, c, &mut pick, &w.project.song),
                             1 => tips(ui),
-                            _ => about(ui, c),
+                            _ => about(ui, c, &mut self.update, &mut self.check_task),
                         }
                     },
                 );
@@ -680,6 +681,9 @@ fn skins(ui: &mut Ui, c: &Palette, pick: &mut Skin, song: &Song) {
     ui.colored_label(c.sub, note);
 }
 
+const EMAIL: &str = "dakagoaprojects@gmail.com";
+const WEBSITE: &str = "https://dakagoa.com/";
+
 fn tips(ui: &mut Ui) {
     for (heading, tip) in [
         ("Start a groove", "Try G Phrygian Dominant at 145 BPM with SeqBass and 303/ACID. Enable Kick to hear the space between bass hits."),
@@ -697,13 +701,56 @@ fn tips(ui: &mut Ui) {
     }
 }
 
-fn about(ui: &mut Ui, c: &Palette) {
+fn about(
+    ui: &mut Ui,
+    c: &Palette,
+    update: &mut Option<Arc<Mutex<Option<ai::Update>>>>,
+    task: &mut Option<ai::Task>,
+) {
     ui.heading("Goa-Gen AI MIDI");
     ui.colored_label(c.note, format!("Version {}", GoaGen::VERSION));
+    ui.add_space(6.);
+    let link = |text: &str| RichText::new(text).color(c.note).underline();
+    let found = update.as_ref().map(|slot| slot.lock().clone());
+    let pending = matches!(found, Some(None));
+    ui.horizontal(|ui| {
+        let check = ui
+            .add_enabled(!pending, Button::new("Check for updates"))
+            .on_hover_text("Ask GitHub for the newest version. Nothing is installed.");
+        if check.clicked() {
+            let slot = Arc::new(Mutex::new(None));
+            *task = Some(ai::Task::Update(Arc::downgrade(&slot)));
+            *update = Some(slot);
+        }
+        match found {
+            None => {}
+            Some(None) => {
+                ui.spinner();
+                ui.label("Checking…");
+            }
+            Some(Some(Ok(None))) => {
+                ui.label("You have the newest version.");
+            }
+            Some(Some(Ok(Some(version)))) => {
+                ui.label(format!("Version {version} is available."));
+                ui.hyperlink_to(link("Download"), ai::RELEASES);
+            }
+            Some(Some(Err(problem))) => {
+                ui.colored_label(c.warn, problem);
+            }
+        }
+    });
     ui.add_space(10.);
     ui.label("A Goa trance sequencer that writes four-bar MIDI loops with Gemini, Codex and Claude, plays them with a built-in synth, and hands each sound to your DAW.");
     ui.add_space(6.);
     ui.label("API keys are kept in Windows Credential Manager. They are never saved in projects.");
+    ui.add_space(16.);
+    ui.label("For any suggestions feel free to contact me");
+    ui.hyperlink_to(link(EMAIL), format!("mailto:{EMAIL}"))
+        .on_hover_text("Write an email in your mail app or webmail.");
+    ui.add_space(6.);
+    ui.hyperlink_to(link(WEBSITE), WEBSITE)
+        .on_hover_text("Open the website in your browser.");
 }
 
 #[cfg(test)]
@@ -733,6 +780,7 @@ mod tests {
         panel: Panel,
         controls: Vec<(String, Rect)>,
         shapes: Vec<epaint::ClippedShape>,
+        opened: Vec<String>,
     }
     impl Bench {
         fn new(skin: Skin) -> Self {
@@ -759,6 +807,7 @@ mod tests {
                 panel,
                 controls: vec![],
                 shapes: vec![],
+                opened: vec![],
             };
             bench.settle();
             bench
@@ -769,6 +818,11 @@ mod tests {
             ctx.data_mut(|d| d.remove_temp::<Vec<(String, Rect)>>(Id::NULL));
             let out = ctx.run(input(events), |ctx| ask = self.panel.show(ctx, &self.params));
             self.shapes = out.shapes;
+            for command in out.platform_output.commands {
+                if let OutputCommand::OpenUrl(link) = command {
+                    self.opened.push(link.url);
+                }
+            }
             self.controls = ctx.data(|d| d.get_temp(Id::NULL)).unwrap();
             ask
         }
@@ -1053,6 +1107,27 @@ mod tests {
                 assert!(bottom < 690.);
             }
         }
+        let pos = spot(&b, "About");
+        b.click_at(pos);
+        b.settle();
+        for link in [EMAIL, WEBSITE] {
+            let pos = spot(&b, link);
+            b.click_at(pos);
+        }
+        let mail = "mailto:dakagoaprojects@gmail.com";
+        assert_eq!(b.opened, [mail, "https://dakagoa.com/"]);
+        let pos = spot(&b, "Check for updates");
+        b.click_at(pos);
+        let Some(ai::Task::Update(slot)) = b.panel.check_task.take() else {
+            panic!("no update check")
+        };
+        spot(&b, "Checking…");
+        *slot.upgrade().unwrap().lock() = Some(Ok(Some("9.0.0".into())));
+        b.settle();
+        spot(&b, "Version 9.0.0 is available.");
+        let pos = spot(&b, "Download");
+        b.click_at(pos);
+        assert_eq!(b.opened.last().unwrap(), ai::RELEASES);
         let pos = spot(&b, "Close");
         b.click_at(pos);
         assert!(!b.panel.settings);

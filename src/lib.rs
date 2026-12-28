@@ -123,6 +123,13 @@ fn export_midi(params: &Parameters, song: music::Song, bpm: u16) {
 fn run(params: &Parameters, task: ai::Task) {
     let job = match task {
         ai::Task::Generate(job) => job,
+        ai::Task::Update(slot) => {
+            if let Some(slot) = slot.upgrade() {
+                let result = ai::check_update();
+                *slot.lock() = Some(result);
+            }
+            return;
+        }
         ai::Task::Check(provider, key, slot) => {
             if let Some(slot) = slot.upgrade() {
                 let result = provider.models(&key);

@@ -291,8 +291,41 @@ fn schema(s: &Settings) -> Value {
 }
 
 pub type Models = Result<Vec<String>, String>;
+/// The newer version, or `None` when this one is current.
+pub type Update = Result<Option<String>, String>;
+pub const RELEASES: &str = "https://github.com/DakaGoa/G-GoaGen/releases/latest";
+
+pub fn check_update() -> Update {
+    let failed = |_| "Could not reach GitHub. Check your network and retry.".to_owned();
+    let mut reply = agent(20)
+        .get("https://api.github.com/repos/DakaGoa/G-GoaGen/releases/latest")
+        .header("User-Agent", "Goa-Gen")
+        .call()
+        .map_err(failed)?;
+    let code = reply.status().as_u16();
+    let body = reply.body_mut().with_config().limit(1_048_576).read_json();
+    read_update(code, &body.unwrap_or_default(), env!("CARGO_PKG_VERSION"))
+}
+
+fn read_update(code: u16, release: &Value, current: &str) -> Update {
+    match code {
+        200 => {}
+        404 => return Err("No version has been published online yet.".into()),
+        _ => return Err(format!("GitHub could not answer ({code}). Try again later.")),
+    }
+    let parse = |v: &str| -> Option<[u32; 3]> {
+        let parts: Result<Vec<u32>, _> = v.split('.').map(str::parse).collect();
+        parts.ok()?.try_into().ok()
+    };
+    let tag = release["tag_name"].as_str().unwrap_or_default();
+    let latest = tag.trim_start_matches('v');
+    let found = parse(latest).ok_or("The published version could not be read.")?;
+    Ok((Some(found) > parse(current)).then(|| latest.to_owned()))
+}
+
 pub enum Task {
     Generate(Box<Job>),
+    Update(std::sync::Weak<Mutex<Option<Update>>>),
     Check(Provider, String, std::sync::Weak<Mutex<Option<Models>>>),
 }
 use parking_lot::Mutex;
@@ -718,6 +751,19 @@ fn parse(s: &Settings, text: &str) -> Result<Song, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn updates_compare_versions_as_numbers() {
+        let ask = |tag: &str| read_update(200, &serde_json::json!({ "tag_name": tag }), "2.9.0");
+        assert_eq!(ask("v2.10.0"), Ok(Some("2.10.0".into())));
+        assert_eq!(ask("v2.9.0"), Ok(None));
+        assert_eq!(ask("2.8.9"), Ok(None));
+        assert!(ask("nightly").is_err());
+        assert!(read_update(200, &Value::Null, "2.9.0").is_err());
+        let missing = read_update(404, &Value::Null, "2.9.0").unwrap_err();
+        assert!(missing.contains("published"));
+        assert!(read_update(403, &Value::Null, "2.9.0").is_err());
+    }
+
     #[test]
     fn preset_instructions_are_style_only() {
         let mut s = Settings::default();
