@@ -1,4 +1,4 @@
-# Goa-Gen AI MIDI 2.4.1
+# Goa-Gen AI MIDI 2.4.2
 
 Free and open source Goa trance MIDI generator for Windows x64. It writes four-bar loops with Gemini, Codex and Claude, plays them, and lets you drag each sound into your DAW. VST3 and CLAP instrument with stereo audio and one MIDI output.
 
