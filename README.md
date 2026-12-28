@@ -1,0 +1,43 @@
+# Goa-Gen AI MIDI 2.0.0
+
+Goa trance MIDI generator for Windows x64. VST3 and CLAP instrument with stereo audio and one MIDI output.
+
+## Install
+
+Close your DAW, copy `target\bundled\Goa-Gen AI MIDI.vst3` to `C:\Program Files\Common Files\VST3` (or the `.clap` file to `C:\Program Files\Common Files\CLAP`), then rescan plugins. It has the same plugin ID as 1.x, so it replaces that version and opens its projects.
+
+## Use
+
+- **Preview** plays the loop while the DAW is stopped. **Host sync** follows the DAW. **M** mutes, **S** solos, and clicking a note plays it.
+- **Drag** beside a track drops only that sound into the DAW, for example just Arp or just Bass. **Drag MIDI** at the top drops the full loop. **Export MIDI** saves a file.
+- **In FL Studio:** drop a single sound on a channel in the Channel rack. Drop the full loop on the empty workspace, answer the save question, then untick **Start new project** in the import window. You get one named channel per sound. The Playlist does not take MIDI files.
+- The size menu next to **Out** goes from 75% to 300%, as far as your screen allows. **Auto** picks a size for the screen.
+- Hover over a control for a short explanation. **About** shows the version and tips.
+
+## AI providers
+
+Open **API settings**, pick a tab, then type or paste a key. **Check key & list models** shows whether the key works and which models you can choose.
+
+| Provider | Default model | Environment variable (optional) |
+| --- | --- | --- |
+| Gemini | `gemini-4-hydrogen` | `GEMINI_API_KEY` |
+| Codex (OpenAI) | `gpt-6.3-astra` | `OPENAI_API_KEY` |
+| Claude | `claude-sonnet-5-6` | `ANTHROPIC_API_KEY` |
+
+- Keys are kept in Windows Credential Manager as `Goa-Gen AI MIDI/<provider>`. They are never written to projects. **Clear** removes a key.
+- Switch on several providers to use them together. They run at the same time and share the tracks. If one fails, you keep what the others wrote. Each provider can charge for its request.
+- The plugin needs API keys. It does not use a ChatGPT, Codex or Claude app login.
+
+## Artist styles
+
+An artist preset sends style notes and asks for a new motif. It does not send songs or melodies. The plugin then moves about one note in every four to a neighbouring note of the scale, so the result also differs from what the model wrote. This applies to every track except Pad, Drone and lines with fewer than three different notes. There is no comparison with released music, so listen before you publish.
+
+## Details
+
+- Notes sit on a 1/32 grid. MIDI files use 960 PPQ. Notes from 1.x projects are converted when they load.
+- The preview synth has 64 voices, processed eight at a time with SIMD (`wide`).
+- MIDI channels: 1 Lead, 2 Bass, 3 SeqBass, 4 ArpBass, 5 Arp, 6 303/ACID, 7 Pad, 8 Synth, 9 Sequence, 10 FX, 11 Drone.
+
+## Build
+
+Needs stable Rust (MSVC), the Visual Studio C++ build tools and CMake. `.\build.ps1` runs the tests, builds with Cargo and writes both plugin files to `target\bundled`. It does not install them.
