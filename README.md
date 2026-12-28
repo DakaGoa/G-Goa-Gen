@@ -1,4 +1,4 @@
-# Goa-Gen AI MIDI 2.2.0
+# Goa-Gen AI MIDI 2.3.0
 
 Goa trance MIDI generator for Windows x64. VST3 and CLAP instrument with stereo audio and one MIDI output.
 
@@ -17,7 +17,9 @@ Close your DAW, copy `target\bundled\Goa-Gen AI MIDI.vst3` to `C:\Program Files\
 
 ## AI providers
 
-Open **API settings**, pick a tab, then type or paste a key. **Check key & list models** shows whether the key works and which models you can choose.
+**Claude and Codex without a key:** if Claude Code or the Codex command-line app is installed and signed in on this computer, the plugin connects through it. Open **API settings** and pick the provider's tab to see the connection, or to switch between the app and an API key. Requests count towards the limits of the account you are signed in to. To sign in, run `claude auth login` or `codex login` in a terminal.
+
+**With a key:** open **API settings**, pick a tab, then type or paste a key. **Check key & list models** shows whether the key works and which models you can choose.
 
 | Provider | Default model | Environment variable (optional) |
 | --- | --- | --- |
@@ -27,7 +29,7 @@ Open **API settings**, pick a tab, then type or paste a key. **Check key & list 
 
 - Keys are kept in Windows Credential Manager as `Goa-Gen AI MIDI/<provider>`. They are never written to projects. **Clear** removes a key.
 - Switch on several providers to use them together. They run at the same time and share the tracks. If one fails or leaves a track empty, you keep the rest. Each provider can charge for its request.
-- The plugin needs API keys. It does not use a ChatGPT, Codex or Claude app login.
+- Gemini always needs an API key.
 
 ## Artist styles
 

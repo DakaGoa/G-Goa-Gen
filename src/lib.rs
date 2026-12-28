@@ -1,4 +1,5 @@
 mod ai;
+mod app;
 mod dsp;
 mod midi;
 mod music;
@@ -132,7 +133,10 @@ fn run(params: &Parameters, task: ai::Task) {
         }
         ai::Task::Check(provider, key, slot) => {
             if let Some(slot) = slot.upgrade() {
-                let result = provider.models(&key);
+                let result = match key {
+                    Some(key) => provider.models(&key),
+                    None => app::check(provider).map(|()| vec![]),
+                };
                 *slot.lock() = Some(result);
             }
             return;

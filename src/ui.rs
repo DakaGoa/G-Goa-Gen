@@ -329,11 +329,14 @@ pub struct Panel {
     /// The track in Graphite's piano roll.
     lane: usize,
     keys: [String; 3],
+    /// Uses the provider's own signed-in app instead of a key.
+    auto: [bool; 3],
     /// Off in tests, so they never touch the user's stored keys and choices.
     vault: bool,
     vault_error: bool,
     setup: Option<Provider>,
     key_error: bool,
+    auto_error: bool,
     settings: bool,
     page: usize,
     checks: [Option<Arc<Mutex<Option<ai::Models>>>>; 3],
@@ -341,6 +344,9 @@ pub struct Panel {
     update: Option<Arc<Mutex<Option<ai::Update>>>>,
     filter: String,
 }
+
+/// The providers that connect through their own app.
+const AUTO_FILE: &str = "automatic.txt";
 
 fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 1024 && key.bytes().all(|b| b.is_ascii_graphic())
@@ -358,8 +364,31 @@ impl Panel {
                     self.keys[p as usize] = key;
                 }
             }
+            let saved = preference(AUTO_FILE).and_then(|f| std::fs::read_to_string(f).ok());
+            for p in Provider::ALL.into_iter().filter(|p| p.app().is_some()) {
+                self.auto[p as usize] = match &saved {
+                    Some(names) => names.split_whitespace().any(|n| n == p.name()),
+                    None => self.key(p).trim().is_empty(),
+                };
+            }
         }
         configure(ctx, self.skin);
+    }
+
+    fn connect(&mut self, p: Provider, auto: bool) {
+        self.auto[p as usize] = auto;
+        self.checks[p as usize] = None;
+        self.key_error = false;
+        let on = Provider::ALL.into_iter().filter(|p| self.auto[*p as usize]);
+        let names: Vec<_> = on.map(Provider::name).collect();
+        self.auto_error = self.vault && remember(AUTO_FILE, &names.join(" ")).is_err();
+    }
+
+    fn start_check(&mut self, p: Provider, key: Option<String>) {
+        let slot = Arc::new(Mutex::new(None));
+        self.check_task = Some(ai::Task::Check(p, key, Arc::downgrade(&slot)));
+        self.checks[p as usize] = Some(slot);
+        self.filter.clear();
     }
 
     fn key(&self, p: Provider) -> String {
@@ -386,13 +415,14 @@ impl Panel {
                         let state=match check{
                             Some(true)=>"  •  Works",
                             Some(false)=>"  •  Problem",
+                            None if self.auto[provider as usize]=>"",
                             None if !self.key(provider).trim().is_empty()=>"  •  Key set",
                             None=>"",
                         };
                         let tab=Button::new(format!("{}{state}",provider.name())).selected(p==provider);
                         // A fixed width keeps the tabs still when a status appears.
                         if ui.add_sized([150.,26.],tab)
-                            .on_hover_text("Edit this provider’s key and model without changing the active providers.").clicked(){
+                            .on_hover_text("Edit this provider’s connection and model without changing the active providers.").clicked(){
                             p=provider;
                             self.setup=Some(p);
                             self.key_error=false;
@@ -402,50 +432,77 @@ impl Panel {
                 });
                 let i=p as usize;
                 ui.add_space(8.);
-                ui.label(format!("{} API key",p.name()));
-                let prompt=if std::env::var(p.env()).is_ok_and(|v|!v.trim().is_empty()){"Using environment key"}else{"Type your API key or use Paste"};
-                let key=&mut self.keys[i];
-                let mut edited=false;
-                ui.horizontal(|ui|{
-                    let input=TextEdit::singleline(key).id(Id::new(("secret",i))).password(true).char_limit(1024).vertical_align(Align::Center).hint_text(RichText::new(prompt).color(c.sub));
-                    edited=ui.add_sized([332.,30.],input).on_hover_text("Click here, then type or press Ctrl+V. Kept in Windows Credential Manager, never in your projects.").changed();
-                    #[cfg(windows)]
-                    if ui.button("Paste").on_hover_text("Put the key from the clipboard here.").clicked(){
-                        use copypasta::{ClipboardContext,ClipboardProvider};
-                        let value=ClipboardContext::new().and_then(|mut c|c.get_contents());
-                        match value.as_deref().map(str::trim){
-                            Ok(v) if valid_key(v)=>{*key=v.into();edited=true;}
-                            _=>self.key_error=true,
+                if let Some(app)=p.app(){
+                    ui.horizontal(|ui|{
+                        ui.label("Connect with");
+                        for (auto,name,tip) in [
+                            (true,app,format!("Use {app} on this computer with the account it is signed in to. No key needed.")),
+                            (false,"API key","Use a key from the provider. Each request is billed to that key.".to_owned()),
+                        ]{
+                            if ui.add(Button::new(name).selected(self.auto[i]==auto)).on_hover_text(tip).clicked() && self.auto[i]!=auto{
+                                self.connect(p,auto);
+                            }
                         }
-                    }
-                    if ui.button("Clear").on_hover_text("Remove the stored key. An environment key is used if one is set.").clicked(){
-                        key.clear();edited=true;
-                    }
-                });
-                if edited{
-                    self.checks[i]=None;self.key_error=false;self.filter.clear();
-                    #[cfg(windows)]
-                    if self.vault{self.vault_error=windows_ui::save_key(p,key.trim()).is_err();}
+                    });
+                    if self.auto_error{ui.colored_label(c.warn,"This choice could not be saved. It works until you close the plugin.");}
+                    ui.add_space(6.);
                 }
-                if self.vault_error{ui.colored_label(c.warn,"Windows could not store this key. It works until you close the plugin.");}
-                if self.key_error{ui.colored_label(c.warn,"Enter a single API key without spaces.");}
-                let key=self.key(p);
-                let key=key.trim();
-                let valid=valid_key(key);
-                let pending=self.checks[i].as_ref().is_some_and(|slot|slot.lock().is_none());
-                ui.add_space(5.);
-                ui.horizontal(|ui|{
-                    let hint="Check access and fetch the model list without sending a music prompt.";
-                    if ui.add_enabled(valid && !pending,Button::new("Check key & list models"))
-                        .on_hover_text(hint).on_disabled_hover_text(if pending{"Waiting for the provider."}else{"Enter a key or set the environment variable first."}).clicked(){
-                        let slot=Arc::new(Mutex::new(None));
-                        self.check_task=Some(ai::Task::Check(p,key.into(),Arc::downgrade(&slot)));
-                        self.checks[i]=Some(slot);
-                        self.filter.clear();
+                if self.auto[i]{
+                    let app=p.app().unwrap_or(p.name());
+                    if self.checks[i].is_none(){self.start_check(p,None);}
+                    let state=self.checks[i].as_ref().and_then(|slot|slot.lock().as_ref().map(Result::is_ok));
+                    ui.horizontal(|ui|match state{
+                        None=>{ui.spinner();ui.label(format!("Looking for {app}…"));}
+                        Some(ok)=>{
+                            if ok{ui.colored_label(c.note,format!("Connected through {app}"));}
+                            if ui.button("Check again").on_hover_text("Look for the app and its sign-in. Sends no prompt.").clicked(){
+                                self.start_check(p,None);
+                            }
+                        }
+                    });
+                }else{
+                    ui.label(format!("{} API key",p.name()));
+                    let prompt=if std::env::var(p.env()).is_ok_and(|v|!v.trim().is_empty()){"Using environment key"}else{"Type your API key or use Paste"};
+                    let key=&mut self.keys[i];
+                    let mut edited=false;
+                    ui.horizontal(|ui|{
+                        let input=TextEdit::singleline(key).id(Id::new(("secret",i))).password(true).char_limit(1024).vertical_align(Align::Center).hint_text(RichText::new(prompt).color(c.sub));
+                        edited=ui.add_sized([332.,30.],input).on_hover_text("Click here, then type or press Ctrl+V. Kept in Windows Credential Manager, never in your projects.").changed();
+                        #[cfg(windows)]
+                        if ui.button("Paste").on_hover_text("Put the key from the clipboard here.").clicked(){
+                            use copypasta::{ClipboardContext,ClipboardProvider};
+                            let value=ClipboardContext::new().and_then(|mut c|c.get_contents());
+                            match value.as_deref().map(str::trim){
+                                Ok(v) if valid_key(v)=>{*key=v.into();edited=true;}
+                                _=>self.key_error=true,
+                            }
+                        }
+                        if ui.button("Clear").on_hover_text("Remove the stored key. An environment key is used if one is set.").clicked(){
+                            key.clear();edited=true;
+                        }
+                    });
+                    if edited{
+                        self.checks[i]=None;self.key_error=false;self.filter.clear();
+                        #[cfg(windows)]
+                        if self.vault{self.vault_error=windows_ui::save_key(p,key.trim()).is_err();}
                     }
-                    if pending{ui.spinner();ui.label("Checking access…");}
-                    if !valid{ui.colored_label(c.sub, format!("Or set {}",p.env()));}
-                });
+                    if self.vault_error{ui.colored_label(c.warn,"Windows could not store this key. It works until you close the plugin.");}
+                    if self.key_error{ui.colored_label(c.warn,"Enter a single API key without spaces.");}
+                    let key=self.key(p);
+                    let key=key.trim();
+                    let valid=valid_key(key);
+                    let pending=self.checks[i].as_ref().is_some_and(|slot|slot.lock().is_none());
+                    ui.add_space(5.);
+                    ui.horizontal(|ui|{
+                        let hint="Check access and fetch the model list without sending a music prompt.";
+                        if ui.add_enabled(valid && !pending,Button::new("Check key & list models"))
+                            .on_hover_text(hint).on_disabled_hover_text(if pending{"Waiting for the provider."}else{"Enter a key or set the environment variable first."}).clicked(){
+                            self.start_check(p,Some(key.into()));
+                        }
+                        if pending{ui.spinner();ui.label("Checking access…");}
+                        if !valid{ui.colored_label(c.sub, format!("Or set {}",p.env()));}
+                    });
+                }
                 let reply=self.checks[i].as_ref().map(|slot|slot.lock());
                 let result=reply.as_deref().and_then(Option::as_ref);
                 if let Some(Err(err))=result{ui.colored_label(c.warn,err);}
@@ -464,7 +521,7 @@ impl Panel {
                         }
                     });
                 }
-                if let Some(Ok(ids))=result{
+                if let Some(Ok(ids))=result.filter(|_|!self.auto[i]){
                     ui.add_space(6.);
                     ui.colored_label(c.note,format!("Key works   •   {} models available",ids.len()));
                     ui.add_sized([466.,26.],TextEdit::singleline(&mut self.filter).vertical_align(Align::Center).hint_text(RichText::new("Search models…").color(c.sub)).id_salt(("search",i)))
@@ -484,7 +541,11 @@ impl Panel {
                     ui.colored_label(c.sub, "Choose a text model. Listing access does not verify generation access or quota.");
                 }
                 ui.add_space(6.);
-                ui.colored_label(c.sub, "Keys are stored for your Windows account and never saved in projects. Generate sends your prompt and settings to each active provider. Each may charge for its request.");
+                ui.colored_label(c.sub, if self.auto[i]{
+                    "Generate sends your prompt and settings through this app. It counts towards the limits of the account you are signed in to."
+                }else{
+                    "Keys are stored for your Windows account and never saved in projects. Generate sends your prompt and settings to each active provider. Each may charge for its request."
+                });
                 ui.add_space(8.);
                 if ui.add_sized([466.,31.],Button::new(RichText::new("Done").color(c.on_accent)).fill(c.accent))
                     .on_hover_text("Close settings and keep your selections.").clicked(){self.setup=None;}
@@ -688,7 +749,7 @@ fn tips(ui: &mut Ui) {
     for (heading, tip) in [
         ("Start a groove", "Try G Phrygian Dominant at 145 BPM with SeqBass and 303/ACID. Enable Kick to hear the space between bass hits."),
         ("Audition a phrase", "Use Preview while the DAW is stopped. Click a note to hear it, or solo a lane with S."),
-        ("Add an API key", "Open API settings, click the key field and type or paste. Check key & list models shows whether it works and which models you can pick."),
+        ("Connect an AI", "Open API settings. Claude and Codex can use the app you are signed in to on this computer. For a key, click the key field and type or paste. Check key & list models shows whether it works."),
         ("Combine providers", "Switch on several providers and they compose at the same time, sharing the tracks. If one fails, you keep what the others wrote."),
         ("Blend artists", "Primary guides melody. B2B guides rhythm and acid. Artist loops start from style notes only, and the plugin then varies the melody to keep it original."),
         ("Bring MIDI into your DAW", "Drag the handle of a track for just that sound, or the Drag button at the top for the full loop. Turn Monitor off when routing to an external synth."),
@@ -1052,8 +1113,8 @@ mod tests {
             assert_eq!(
                 job.requests,
                 [
-                    (Provider::Codex, "fake-codex".into()),
-                    (Provider::Claude, "fake-claude".into())
+                    (Provider::Codex, Some("fake-codex".into())),
+                    (Provider::Claude, Some("fake-claude".into()))
                 ]
             );
             let project = serde_json::to_string(&b.params.store.0.lock().project).unwrap();
@@ -1071,7 +1132,12 @@ mod tests {
             b.settle();
             b.click("Claude");
             let job = b.click("Generate").job.unwrap();
-            assert_eq!(job.requests, [(Provider::Codex, "fake-codex".into())]);
+            assert_eq!(job.requests, [(Provider::Codex, Some("fake-codex".into()))]);
+            b.params.store.0.lock().busy = false;
+            b.panel.auto[Provider::Codex as usize] = true;
+            b.settle();
+            let job = b.click("Generate").job.unwrap();
+            assert_eq!(job.requests, [(Provider::Codex, None)]);
         }
     }
 
@@ -1131,6 +1197,33 @@ mod tests {
         let pos = spot(&b, "Close");
         b.click_at(pos);
         assert!(!b.panel.settings);
+    }
+
+    #[test]
+    fn an_app_connects_without_a_key_and_can_be_switched_off() {
+        let mut b = Bench::new(Skin::Porcelain);
+        b.panel.auto[Provider::Claude as usize] = true;
+        b.panel.setup = Some(Provider::Claude);
+        b.settle();
+        let Some(ai::Task::Check(Provider::Claude, None, slot)) = b.panel.check_task.take() else {
+            panic!("no automatic check")
+        };
+        *slot.upgrade().unwrap().lock() = Some(Ok(vec![]));
+        b.settle();
+        assert!(b.panel.check_task.is_none(), "checks once");
+        let spot = |b: &Bench, wanted: &str| {
+            let found = b.texts().into_iter().rev().find(|(_, t)| t == wanted);
+            found.unwrap_or_else(|| panic!("no {wanted}")).0.center()
+        };
+        spot(&b, "Connected through Claude Code");
+        let pos = spot(&b, "API key");
+        b.click_at(pos);
+        b.settle();
+        assert_eq!(b.panel.auto, [false; 3]);
+        spot(&b, "Claude API key");
+        b.panel.setup = Some(Provider::Gemini);
+        b.settle();
+        assert!(b.texts().iter().all(|(_, t)| t != "Connect with"));
     }
 
     #[test]

@@ -326,14 +326,16 @@ fn read_update(code: u16, release: &Value, current: &str) -> Update {
 pub enum Task {
     Generate(Box<Job>),
     Update(std::sync::Weak<Mutex<Option<Update>>>),
-    Check(Provider, String, std::sync::Weak<Mutex<Option<Models>>>),
+    /// Without a key, the provider's own app is asked.
+    Check(Provider, Option<String>, std::sync::Weak<Mutex<Option<Models>>>),
 }
 use parking_lot::Mutex;
 
 pub struct Job {
     pub id: u64,
     pub settings: Settings,
-    pub requests: Vec<(Provider, String)>,
+    /// Without a key, the request goes through the provider's own app.
+    pub requests: Vec<(Provider, Option<String>)>,
 }
 
 pub struct Take {
@@ -354,7 +356,7 @@ impl Job {
 
     fn run_with(
         &self,
-        call: impl Fn(&Settings, Provider, &str) -> Result<(Song, String), String> + Sync,
+        call: impl Fn(&Settings, Provider, Option<&str>) -> Result<(Song, String), String> + Sync,
     ) -> Result<Take, String> {
         let mut lanes = vec![[false; N]; self.requests.len()];
         let split_bars = self.settings.selected.iter().filter(|&&x| x).count() < lanes.len();
@@ -394,7 +396,7 @@ impl Job {
                 }
                 let call = &call;
                 handles.push(scope.spawn(move || {
-                    call(&s, *provider, key).map_err(|e| format!("{} • {e}", provider.name()))
+                    call(&s, *provider, key.as_deref()).map_err(|e| format!("{} • {e}", provider.name()))
                 }));
             }
             handles
@@ -470,9 +472,16 @@ impl Job {
     }
 }
 
-fn generate(s: &Settings, p: Provider, key: &str) -> Result<(Song, String), String> {
-    let agent = agent(300);
+pub fn generate(s: &Settings, p: Provider, key: Option<&str>) -> Result<(Song, String), String> {
     let mut model = s.models[p as usize].trim();
+    let Some(key) = key else {
+        if !p.valid_model(model) {
+            return Err("Enter a valid model ID in API settings.".into());
+        }
+        let said = crate::app::ask(p, model, &prompt(s), &schema(s).to_string())?;
+        return Ok((parse(s, &said)?, model.into()));
+    };
+    let agent = agent(300);
     let (mut retried, mut plain) = (false, false);
     loop {
         let (url, body) = p.request(model, s, plain)?;
@@ -789,20 +798,20 @@ mod tests {
             id: 0,
             settings: Settings::default(),
             requests: vec![
-                (Provider::Codex, "c".into()),
-                (Provider::Claude, "a".into()),
+                (Provider::Codex, Some("c".into())),
+                (Provider::Claude, None),
             ],
         };
         let barrier = std::sync::Barrier::new(2);
-        let fake = |s: &Settings, p: Provider, key: &str| {
+        let fake = |s: &Settings, p: Provider, key: Option<&str>| {
             barrier.wait();
             let pitch = match p {
                 Provider::Codex => {
-                    assert_eq!(key, "c");
+                    assert_eq!(key, Some("c"));
                     55
                 }
                 Provider::Claude => {
-                    assert_eq!(key, "a");
+                    assert_eq!(key, None);
                     67
                 }
                 _ => unreachable!(),
@@ -846,7 +855,7 @@ mod tests {
         assert!(copy.same_phrasing(&song));
         assert!(job.run_with(|_, _, _| Err("offline".into())).is_err());
         // One provider down: the other one's bars or lanes survive and the failure is reported.
-        let half = |s: &Settings, p: Provider, _: &str| {
+        let half = |s: &Settings, p: Provider, _: Option<&str>| {
             if p == Provider::Codex {
                 return Err("offline".into());
             }
@@ -1000,7 +1009,7 @@ mod tests {
         let job = Job {
             id: 0,
             settings: settings.clone(),
-            requests: vec![(Provider::Gemini, "g".into())],
+            requests: vec![(Provider::Gemini, None)],
         };
         let body = r#"{"Lead":[[0,67,4,100]],"SeqBass":[[0,43,2,100]],"ArpBass":[],"Arp":[[0,67,2,90]],"303_ACID":[[0,55,2,120]]}"#;
         let take = job

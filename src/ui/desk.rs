@@ -790,7 +790,7 @@ impl Desk<'_> {
             });
     }
     pub fn api(&mut self, ui: &Ui, r: Rect, paint: impl FnOnce(&Ui, &Hit)) {
-        let tip = "Check keys, browse available models and select one per provider.";
+        let tip = "Connect each provider, browse available models and select one per provider.";
         if press(ui, r, ("API settings", "API settings"), false, tip, paint) {
             self.panel.setup = Some(self.w.project.settings.provider);
             self.panel.filter.clear();
@@ -842,13 +842,17 @@ impl Desk<'_> {
     pub fn generate(&mut self, ui: &Ui, r: Rect, paint: impl FnOnce(&Ui, &Hit)) {
         let w = &mut *self.w;
         let text = if w.busy { "Generating…" } else { "Generate" };
-        let tip = "Request a new four-bar loop from the selected providers. API charges may apply.";
+        let tip = "Request a new four-bar loop from the selected providers. It may cost API credit or count towards your plan.";
         if !press(ui, r, ("Generate", text), w.busy, tip, paint) || w.busy {
             return;
         }
         let s = &w.project.settings;
         let mut requests = Vec::new();
         for provider in s.providers() {
+            if self.panel.auto[provider as usize] {
+                requests.push((provider, None));
+                continue;
+            }
             let key = self.panel.key(provider).trim().to_owned();
             if !valid_key(&key) {
                 self.panel.setup = Some(provider);
@@ -857,7 +861,7 @@ impl Desk<'_> {
                 w.status = format!("Enter a {} key or set {}.", provider.name(), provider.env());
                 return;
             }
-            requests.push((provider, key));
+            requests.push((provider, Some(key)));
         }
         let names: Vec<_> = s.providers().map(Provider::name).collect();
         self.ask.job = Some(Job {

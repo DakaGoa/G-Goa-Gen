@@ -1,6 +1,6 @@
 [package]
 name = "goa-gen"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2021"
 
 [lib]
@@ -14,18 +14,20 @@ rfd = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 triple_buffer = "9.0.1"
+tempfile = "3"
 ureq = { version = "3", features = ["json"] }
 wide = "1"
 
 [target.'cfg(windows)'.dependencies]
 egui-baseview = { git = "https://github.com/BillyDM/egui-baseview.git", rev = "ec70c3fe6b2f070dcacbc22924431edbe24bd1c0", features = ["windows_keyboard_workaround"] }
 copypasta = "0.10"
-tempfile = "3"
 windows-core = "0.62" # The `implement` macro refers to it by name.
 windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security_Credentials",
     "Win32_System_Com",
+    "Win32_Security",
+    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_System_SystemServices",
