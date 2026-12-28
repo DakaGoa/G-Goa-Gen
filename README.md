@@ -6,7 +6,11 @@ Free and open source Goa trance MIDI generator for Windows x64. It writes four-b
 
 ## Install
 
-[Build the plugin](#build) first. Then close your DAW, copy `target\bundled\Goa-Gen AI MIDI.vst3` to `C:\Program Files\Common Files\VST3` (or the `.clap` file to `C:\Program Files\Common Files\CLAP`), then rescan plugins. It has the same plugin ID as 1.x, so it replaces that version and opens its projects.
+1. Download the zip from the [latest release](https://github.com/DakaGoa/G-Goa-Gen/releases/latest) and unpack it.
+2. Close your DAW and copy `Goa-Gen AI MIDI.vst3` to `C:\Program Files\Common Files\VST3`, or the `.clap` file to `C:\Program Files\Common Files\CLAP`.
+3. Rescan plugins in your DAW.
+
+Needs 64-bit Windows and nothing else. The files are not signed, so Windows may warn about them. It has the same plugin ID as 1.x, so it replaces that version and opens its projects.
 
 ## Use
 
