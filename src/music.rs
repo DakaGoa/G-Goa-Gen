@@ -104,6 +104,15 @@ impl Default for Settings {
     }
 }
 
+/// The direction text that comes with an artist choice.
+fn preset(pair: [Option<usize>; 2]) -> String {
+    match pair.map(|i| i.map(|i| &ARTISTS[i])) {
+        [Some(a), Some(b)] => format!("{} {}", a.lead_characteristics, b.acid_or_arp_style),
+        [Some(a), None] => a.signature_prompt.clone(),
+        _ => String::new(),
+    }
+}
+
 impl Settings {
     pub fn providers(&self) -> impl Iterator<Item = Provider> + '_ {
         std::iter::once(self.provider).chain(self.partners.iter().copied())
@@ -127,9 +136,12 @@ impl Settings {
         if pair[0] == pair[1] {
             pair[1] = None;
         }
+        // Text the user typed or edited stays.
+        if self.prompt.trim().is_empty() || self.prompt == preset(self.artists) {
+            self.prompt = preset(pair);
+        }
         self.artists = pair;
         let Some(a) = pair[0].map(|i| &ARTISTS[i]) else {
-            self.prompt.clear();
             return;
         };
         let b = pair[1].map(|i| &ARTISTS[i]).unwrap_or(a);
@@ -150,11 +162,6 @@ impl Settings {
                 .chain(&b.recommended_types)
                 .any(|s| s == t)
         });
-        self.prompt = if pair[1].is_some() {
-            format!("{} {}", a.lead_characteristics, b.acid_or_arp_style)
-        } else {
-            a.signature_prompt.clone()
-        };
     }
     pub fn pitches(&self) -> Vec<u8> {
         let intervals = SCALES[self.scale].1;
@@ -234,6 +241,15 @@ pub fn normalize(i: usize, notes: &mut Vec<Note>) {
         let index = if mono(i) { 0 } else { n.pitch as usize };
         n.len = n.len.min(next[index] - n.start).min(32);
         next[index] = n.start;
+    }
+}
+
+/// FX skips MIDI channel 10, which General MIDI players use for drums.
+pub fn channel(i: u8) -> u8 {
+    if i == 9 {
+        11
+    } else {
+        i
     }
 }
 
@@ -435,6 +451,25 @@ mod tests {
         assert!(s.selected[5] && s.selected[6]);
         s.apply_artists([Some(1), Some(0)]);
         assert_eq!(s.key, 4);
+    }
+    #[test]
+    fn typed_direction_survives_artist_changes() {
+        let mut s = Settings::default();
+        s.apply_artists([Some(0), None]);
+        let single = s.prompt.clone();
+        s.apply_artists([Some(0), Some(1)]);
+        assert!(!single.is_empty() && !s.prompt.is_empty() && s.prompt != single);
+        s.prompt += " with octave answers";
+        let typed = s.prompt.clone();
+        for pair in [[Some(1), Some(0)], [Some(4), None], [None; 2]] {
+            s.apply_artists(pair);
+            assert_eq!(s.prompt, typed);
+        }
+        s.prompt.clear();
+        s.apply_artists([Some(0), None]);
+        assert_eq!(s.prompt, single);
+        s.apply_artists([None; 2]);
+        assert!(s.prompt.is_empty());
     }
     #[test]
     fn mono_and_chord_clipping() {

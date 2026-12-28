@@ -1,7 +1,7 @@
 use super::*;
 use std::{any::Any, cell::RefCell, path::Path};
 use windows::{
-    core::{implement, w, Ref, HSTRING, PWSTR},
+    core::{implement, w, Ref, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINTL, WPARAM},
         Graphics::Gdi::{
@@ -13,6 +13,10 @@ use windows::{
         },
         System::{
             Com::IDataObject,
+            LibraryLoader::{
+                GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+            },
             Ole::{
                 IDropTarget, IDropTarget_Impl, OleInitialize, OleUninitialize, RegisterDragDrop,
                 RevokeDragDrop, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
@@ -21,7 +25,7 @@ use windows::{
             Threading::GetCurrentThreadId,
         },
         UI::{
-            Input::KeyboardAndMouse::{GetAsyncKeyState, GetCapture, VK_LBUTTON},
+            Input::KeyboardAndMouse::GetCapture,
             Shell::{
                 BHID_DataObject, DefSubclassProc, IShellItem, RemoveWindowSubclass,
                 SHCreateItemFromParsingName, SHDoDragDrop, SetWindowSubclass,
@@ -30,6 +34,13 @@ use windows::{
         },
     },
 };
+
+/// Hosts unload the plugin while a request can still be running. Its code has to outlive it.
+pub fn stay_loaded() {
+    let here = stay_loaded as *const () as *const u16;
+    let flags = GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
+    let _ = unsafe { GetModuleHandleExW(flags, PCWSTR(here), &mut Default::default()) };
+}
 
 pub const SIZES: [u32; 8] = [75, 100, 125, 150, 175, 200, 250, 300];
 
@@ -467,7 +478,7 @@ unsafe extern "system" fn start_drag(
     if msg == WM_NCDESTROY {
         return DefSubclassProc(hwnd, msg, wp, lp);
     }
-    if GetCapture() != hwnd || GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0 {
+    if GetCapture() != hwnd {
         return LRESULT(0);
     }
     // Finish the editor's pointer gesture before handing capture to OLE.
@@ -504,6 +515,76 @@ mod tests {
         assert_eq!(pick(300, cap), cap);
         assert_eq!(pick(0, cap_percent(1920, 1040, 1.)), 125);
         assert_eq!(pick(250, cap_percent(3840, 2120, 1.)), 250);
+    }
+    unsafe extern "system" fn count(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut class) as usize;
+        if String::from_utf16_lossy(&class[..len]).starts_with("nih-event-loop") {
+            *(found.0 as *mut u32) += 1;
+        }
+        true.into()
+    }
+    /// Windows the framework opened on this thread. One left behind crashes the host later.
+    fn hidden_windows() -> u32 {
+        let mut found = 0u32;
+        let out = LPARAM(&mut found as *mut u32 as isize);
+        let _ = unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(count), out) };
+        found
+    }
+    #[test]
+    fn dragging_a_file_over_and_closing_leave_nothing_to_crash_the_host() {
+        use nih_plug::wrapper::vst3::{
+            vst3_sys::{gui::IPlugView, vst::IEditController, VstPtr},
+            Wrapper,
+        };
+        use windows::core::Interface;
+        unsafe {
+            OleInitialize(None).unwrap();
+            let host = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                1200,
+                800,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let plugin = Wrapper::<GoaGen>::new();
+            let view = plugin.create_view(c"editor".as_ptr());
+            let view = VstPtr::<dyn IPlugView>::owned(view as *mut _).unwrap();
+            assert_eq!(view.attached(host.0, c"HWND".as_ptr()), 0);
+            let mut editor = host;
+            while let Ok(child) = GetWindow(editor, GW_CHILD) {
+                editor = child;
+            }
+
+            let path = midi::drag_file(&Project::default().song, 145, None).unwrap();
+            let data = data_object(&path).unwrap();
+            let raw = GetPropW(editor, w!("OleDropTargetInterface")).0;
+            let target = IDropTarget::from_raw_borrowed(&raw).expect("the editor takes drags");
+            let mut effect = DROPEFFECT_COPY;
+            let at = POINTL { x: 9, y: 9 };
+            target
+                .DragEnter(&data, MODIFIERKEYS_FLAGS(1), at, &mut effect)
+                .unwrap();
+            assert_eq!(effect, DROPEFFECT_NONE);
+            target.DragLeave().unwrap();
+
+            assert_eq!(hidden_windows(), 1);
+            view.removed();
+            drop(view);
+            drop(plugin);
+            assert_eq!(hidden_windows(), 0);
+            let _ = DestroyWindow(host);
+            drop(data);
+            OleUninitialize();
+        }
     }
     #[test]
     fn abandoned_drag_drops_file() {

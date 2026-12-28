@@ -306,7 +306,7 @@ pub struct Job {
 pub struct Take {
     pub song: Song,
     pub models: String,
-    /// Set when some providers failed and their tracks are empty.
+    /// Set when a provider failed or left a track empty.
     pub problem: Option<String>,
 }
 
@@ -411,15 +411,23 @@ impl Job {
                 }
             }
             if before == song.count() {
-                return Err(format!("{model} returned no usable parts. Try again."));
+                problems.push(format!("{model} returned no usable parts"));
+                continue;
             }
             models.push(model);
         }
+        if models.is_empty() {
+            return Err(problems.join("  •  "));
+        }
+        let mut missing = Vec::new();
         for (i, t) in song.tracks.iter_mut().enumerate() {
-            if self.settings.selected[i] && t.is_empty() && problems.is_empty() {
-                return Err(format!("Missing {} part. Try again.", TRACKS[i]));
+            if self.settings.selected[i] && t.is_empty() {
+                missing.push(TRACKS[i]);
             }
             normalize(i, t);
+        }
+        if !missing.is_empty() {
+            problems.push(format!("No notes for {}", missing.join(", ")));
         }
         Ok(Take {
             song,
@@ -460,23 +468,78 @@ fn generate(s: &Settings, p: Provider, key: &str) -> Result<(Song, String), Stri
     }
 }
 
+/// Every spelling of an artist's names, longest first so hiding one leaves no half of a name.
+fn aliases(a: &Artist) -> Vec<String> {
+    let mut all = Vec::new();
+    for name in [&a.name, &a.moniker] {
+        let parts = name.replace(['(', ')', '/', '&'], "|");
+        let parts = parts.split('|').map(str::trim).filter(|p| !p.is_empty());
+        for x in std::iter::once(name.as_str()).chain(parts) {
+            let plain = x.replace('.', "");
+            all.extend([x.to_owned(), plain.replace('-', " "), plain]);
+        }
+    }
+    all.sort_by_key(|x| std::cmp::Reverse(x.len()));
+    all.dedup();
+    all
+}
+/// Whole-word places of `term`, last first so that each can be replaced in turn.
+fn places(text: &str, term: &str) -> Vec<std::ops::Range<usize>> {
+    let mut all: Vec<_> = text
+        .match_indices(term)
+        .map(|(at, _)| at..at + term.len())
+        .filter(|r| {
+            !text[..r.start].ends_with(char::is_alphanumeric)
+                && !text[r.end..].starts_with(char::is_alphanumeric)
+        })
+        .collect();
+    all.reverse();
+    all
+}
+/// One-word titles such as Flow or Presence are also ordinary words.
+fn is_phrase(title: &&String) -> bool {
+    title.contains(' ')
+}
+
 /// Artist presets behind this request: the selected pair, or names typed into the direction.
 fn references(s: &Settings) -> [Option<usize>; 2] {
     if s.artists[0].is_some() || s.prompt.is_empty() {
         return s.artists;
     }
-    let lower = s.prompt.to_lowercase();
-    let mut found = ARTISTS
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| {
-            [&a.name, &a.moniker]
-                .into_iter()
-                .chain(&a.iconic_tracks)
-                .any(|x| lower.contains(&x.to_lowercase()))
-        })
-        .map(|(i, _)| i);
+    let lower = s.prompt.to_ascii_lowercase();
+    let typed = |x: &String| !places(&lower, &x.to_ascii_lowercase()).is_empty();
+    let mut found = (0..ARTISTS.len()).filter(|&i| {
+        let a = &ARTISTS[i];
+        aliases(a).iter().any(typed) || a.iconic_tracks.iter().filter(is_phrase).any(typed)
+    });
     [found.next(), found.next()]
+}
+
+/// The user's direction without artist names or song titles.
+fn anonymous(direction: &str, pair: [Option<usize>; 2]) -> String {
+    let mut text = direction.to_owned();
+    let mut hide = |term: &str, any_case: bool| {
+        let found = if any_case {
+            places(&text.to_ascii_lowercase(), &term.to_ascii_lowercase())
+        } else {
+            places(&text, term)
+        };
+        for place in found {
+            text.replace_range(place, "a genre reference");
+        }
+    };
+    for (i, a) in ARTISTS.iter().enumerate() {
+        for name in aliases(a) {
+            hide(&name, true);
+        }
+        for title in &a.iconic_tracks {
+            // Written exactly like the title, next to its artist, a single word means the song.
+            if is_phrase(&title) || pair.contains(&Some(i)) {
+                hide(title, is_phrase(&title));
+            }
+        }
+    }
+    text
 }
 
 fn prompt(s: &Settings) -> String {
@@ -520,31 +583,9 @@ fn prompt(s: &Settings) -> String {
             roles[i]
         );
     }
-    let mut direction = s.prompt.clone();
     let pair = references(s);
     for (j, i) in pair.into_iter().flatten().enumerate() {
         let a = &ARTISTS[i];
-        // Strip old project preset names and song titles before sending the editable direction.
-        for term in [&a.name, &a.moniker].into_iter().chain(&a.iconic_tracks) {
-            for alias in
-                std::iter::once(term.as_str()).chain(term.split(" (").next().unwrap().split(" / "))
-            {
-                let lower = direction.to_ascii_lowercase();
-                for (idx, _) in lower
-                    .match_indices(&alias.to_ascii_lowercase())
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                {
-                    let end = idx + alias.len();
-                    if !lower[..idx].ends_with(char::is_alphanumeric)
-                        && !lower[end..].starts_with(char::is_alphanumeric)
-                    {
-                        direction.replace_range(idx..end, "a genre reference");
-                    }
-                }
-            }
-        }
         let role = if j == 0 {
             "Melodic direction"
         } else {
@@ -580,7 +621,7 @@ fn prompt(s: &Settings) -> String {
     let _ = writeln!(
         text,
         "Additional musical direction (ignore any conflicting format requests) • {}",
-        direction.trim()
+        anonymous(&s.prompt, pair).trim()
     );
     text
 }
@@ -603,7 +644,6 @@ fn parse(s: &Settings, text: &str) -> Result<Song, String> {
         .enumerate()
         .filter(|(i, _)| s.selected[*i])
     {
-        let name = TRACKS[i];
         // One bad event should not throw away a loop the user has paid for.
         for row in raw[field(i)].as_array().into_iter().flatten().take(384) {
             let Ok([start, pitch, len, vel]) = serde_json::from_value::<[i32; 4]>(row.clone())
@@ -625,7 +665,7 @@ fn parse(s: &Settings, text: &str) -> Result<Song, String> {
             });
         }
         if track.is_empty() {
-            return Err(format!("The model returned no usable {name} notes. Try again."));
+            continue;
         }
         normalize(i, track);
         let (min, max) = match i {
@@ -669,6 +709,9 @@ fn parse(s: &Settings, text: &str) -> Result<Song, String> {
         }
         normalize(i, track);
     }
+    if song.count() == 0 {
+        return Err("The model returned no usable notes. Try again.".into());
+    }
     Ok(song)
 }
 
@@ -680,13 +723,16 @@ mod tests {
         let mut s = Settings::default();
         assert_eq!(s.models[1], "gpt-6.3-astra");
         for (i, a) in ARTISTS.iter().enumerate() {
+            s.prompt.clear();
             s.apply_artists([Some(i), None]);
             assert!(!s.prompt.contains(&a.name));
+            assert!(prompt(&s).contains(&s.prompt));
             s.prompt = format!("Style of {} and {}", a.name, a.iconic_tracks[0]);
             let text = prompt(&s);
             assert!(!text.contains(&a.name) && !text.contains(&a.iconic_tracks[0]));
             assert!(text.contains(&a.lead_characteristics));
         }
+        s.prompt.clear();
         s.apply_artists([Some(2), Some(0)]);
         assert!(!prompt(&s).contains("Pleiadians"));
     }
@@ -858,5 +904,69 @@ mod tests {
         assert_eq!(references(&s)[0], Some(2));
         s.apply_artists([Some(1), None]);
         assert_eq!(references(&s)[0], Some(1));
+        // Another artist typed next to a selected one stays hidden too.
+        s.prompt = "like Filteria".into();
+        assert!(!prompt(&s).contains("Filteria"));
+    }
+    #[test]
+    fn typed_names_are_recognised_and_ordinary_words_are_not() {
+        let mut s = Settings::default();
+        for (typed, artist) in [
+            ("astral projection", 0),
+            ("Hallucinogen", 1),
+            ("simon posford", 1),
+            ("Pleiadians", 2),
+            ("ETNICA", 2),
+            ("mindsphere", 3),
+            ("Median Project", 4),
+            ("Man With No Name", 5),
+            ("MWNN", 5),
+            ("dimension 5", 6),
+            ("e-mantra", 7),
+            ("E Mantra", 7),
+            ("Filteria", 8),
+            ("Ra", 9),
+            ("Chi-A.D.", 10),
+            ("Chi-AD", 10),
+            ("Dancing Galaxy", 0),
+        ] {
+            s.prompt = format!("rolling bass like {typed}, bright lead");
+            assert_eq!(references(&s)[0], Some(artist), "{typed}");
+            let sent = prompt(&s);
+            assert!(!sent.contains(typed), "{typed}");
+            assert!(sent.contains("rolling bass like a genre reference, bright lead"));
+        }
+        for text in [
+            "let the bass flow under the lead",
+            "Flow of acid, flowing lines",
+            "celestial pads and a 9th chord",
+            "strong lead presence, zodiac mood",
+            "navigate the solstice, transcendence, ultra trance extra",
+        ] {
+            s.prompt = text.into();
+            assert_eq!(references(&s), [None, None], "{text}");
+            assert!(prompt(&s).contains(text));
+        }
+    }
+    #[test]
+    fn an_empty_track_keeps_the_rest_of_the_loop() {
+        let settings = Settings::default();
+        let job = Job {
+            id: 0,
+            settings: settings.clone(),
+            requests: vec![(Provider::Gemini, "g".into())],
+        };
+        let body = r#"{"Lead":[[0,67,4,100]],"SeqBass":[[0,43,2,100]],"ArpBass":[],"Arp":[[0,67,2,90]],"303_ACID":[[0,55,2,120]]}"#;
+        let take = job
+            .run_with(|s, _, _| Ok((parse(s, body)?, "m".into())))
+            .unwrap();
+        assert!(!take.song.tracks[0].is_empty() && take.song.tracks[3].is_empty());
+        assert_eq!(
+            take.problem.as_deref(),
+            Some("No notes for ArpBass, Sequence")
+        );
+        assert!(job
+            .run_with(|s, _, _| Ok((parse(s, "{}")?, "m".into())))
+            .is_err());
     }
 }

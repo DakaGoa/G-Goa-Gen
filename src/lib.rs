@@ -89,51 +89,84 @@ struct GoaGen {
     score: triple_buffer::Output<Score>,
     engine: Engine,
 }
-#[derive(Default)]
-struct ExportWorker(Mutex<Option<std::thread::JoinHandle<()>>>);
-impl Drop for ExportWorker {
-    fn drop(&mut self) {
-        // Finish the dialog before the host can unload the plugin DLL.
-        if let Some(handle) = self.0.get_mut().take() {
-            let _ = handle.join();
+/// Runs slow work on its own thread, so plugin windows never wait for each other. nih-plug's task
+/// runner shares one thread, and holding on to it keeps a removed plugin alive.
+fn background(params: &Arc<Parameters>, work: impl FnOnce(&Parameters) + Send + 'static) {
+    let owner = params.clone();
+    if let Err(e) = std::thread::Builder::new().spawn(move || work(&owner)) {
+        let mut w = params.store.0.lock();
+        w.busy = false;
+        w.exporting = false;
+        w.error = true;
+        w.status = format!("Windows could not start this: {e}");
+    }
+}
+
+// A modal Win32 dialog inside an egui frame would re-enter the editor, so this runs in `background`.
+fn export_midi(params: &Parameters, song: music::Song, bpm: u16) {
+    let result = rfd::FileDialog::new()
+        .set_file_name(format!("Goa-Gen {} {} BPM.mid", song.title(), bpm))
+        .add_filter("MIDI", &["mid"])
+        .save_file()
+        .map(|path| midi::save(&song, bpm, &path));
+    let mut w = params.store.0.lock();
+    w.exporting = false;
+    if let Some(result) = result {
+        w.error = result.is_err();
+        w.status = match result {
+            Ok(()) => "MIDI exported  •  All generated tracks".into(),
+            Err(e) => format!("Export failed  •  {e}"),
+        };
+    }
+}
+
+fn run(params: &Parameters, task: ai::Task) {
+    let job = match task {
+        ai::Task::Generate(job) => job,
+        ai::Task::Check(provider, key, slot) => {
+            if let Some(slot) = slot.upgrade() {
+                let result = provider.models(&key);
+                *slot.lock() = Some(result);
+            }
+            return;
+        }
+    };
+    if !params.store.0.lock().current(job.id) {
+        return;
+    }
+    let result = job.run();
+    let mut w = params.store.0.lock();
+    if !w.current(job.id) {
+        return;
+    }
+    match result {
+        Ok(take) => {
+            if take.song.same_phrasing(&w.project.song) {
+                w.error = true;
+                w.busy = false;
+                w.status = "The result repeated the current loop. Try a new direction.".into();
+                return;
+            }
+            let mut project = w.project.clone();
+            project.song = take.song;
+            w.install(project, format!("Generated with {}", take.models));
+            if let Some(problem) = take.problem {
+                w.error = true;
+                w.status = format!("{problem}  •  Kept the parts from {}", take.models);
+            }
+        }
+        Err(message) => {
+            w.error = true;
+            w.status = message;
+            w.busy = false;
         }
     }
 }
 
-impl ExportWorker {
-    fn start(&self, params: &Arc<Parameters>, song: music::Song, bpm: u16) {
-        // A modal Win32 dialog inside an egui frame would re-enter the editor.
-        let owner = params.clone();
-        let handle = std::thread::Builder::new().spawn(move || {
-            let params = owner;
-            let result = rfd::FileDialog::new()
-                .set_file_name(format!("Goa-Gen {} {} BPM.mid", song.title(), bpm))
-                .add_filter("MIDI", &["mid"])
-                .save_file()
-                .map(|path| midi::save(&song, bpm, &path));
-            let mut w = params.store.0.lock();
-            w.exporting = false;
-            if let Some(result) = result {
-                w.error = result.is_err();
-                w.status = match result {
-                    Ok(()) => "MIDI exported  •  All generated tracks".into(),
-                    Err(e) => format!("Export failed  •  {e}"),
-                };
-            }
-        });
-        match handle {
-            Ok(handle) => *self.0.lock() = Some(handle),
-            Err(err) => {
-                let mut w = params.store.0.lock();
-                w.exporting = false;
-                w.error = true;
-                w.status = format!("Cannot open export dialog: {err}");
-            }
-        }
-    }
-}
 impl Default for GoaGen {
     fn default() -> Self {
+        #[cfg(windows)]
+        windows_ui::stay_loaded();
         let project = Project::default();
         let (audio, score) = triple_buffer::triple_buffer(&Score::compile(&project, 0));
         let store = Store(Mutex::new(Workspace {
@@ -182,58 +215,12 @@ impl Plugin for GoaGen {
     }];
     const MIDI_OUTPUT: MidiConfig = MidiConfig::Basic;
     type SysExMessage = ();
-    type BackgroundTask = ai::Task;
+    type BackgroundTask = ();
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
     }
-    fn task_executor(&mut self) -> TaskExecutor<Self> {
-        let params = self.params.clone();
-        Box::new(move |task| {
-            let job = match task {
-                ai::Task::Generate(job) => job,
-                ai::Task::Check(provider, key, slot) => {
-                    if let Some(slot) = slot.upgrade() {
-                        let result = provider.models(&key);
-                        *slot.lock() = Some(result);
-                    }
-                    return;
-                }
-            };
-            if !params.store.0.lock().current(job.id) {
-                return;
-            }
-            let result = job.run();
-            let mut w = params.store.0.lock();
-            if !w.current(job.id) {
-                return;
-            }
-            match result {
-                Ok(take) => {
-                    if take.song.same_phrasing(&w.project.song) {
-                        w.error = true;
-                        w.busy = false;
-                        w.status =
-                            "The result repeated the current loop. Try a new direction.".into();
-                        return;
-                    }
-                    let mut project = w.project.clone();
-                    project.song = take.song;
-                    w.install(project, format!("Generated with {}", take.models));
-                    if let Some(problem) = take.problem {
-                        w.error = true;
-                        w.status = format!("{problem}  •  Kept the parts from {}", take.models);
-                    }
-                }
-                Err(message) => {
-                    w.error = true;
-                    w.status = message;
-                    w.busy = false;
-                }
-            }
-        })
-    }
-    fn editor(&mut self, executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+    fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         let params = self.params.clone();
         #[cfg(windows)]
         let view = params.view.clone();
@@ -242,9 +229,11 @@ impl Plugin for GoaGen {
             ui::Panel::default(),
             |ctx, panel| {
                 ui::configure(ctx);
-                panel.load_keys();
+                if !cfg!(test) {
+                    panel.load_keys();
+                }
             },
-            move |ctx, setter, ui| ui.draw(ctx, setter, &params, &executor),
+            move |ctx, setter, ui| ui.draw(ctx, setter, &params),
         )?;
         #[cfg(windows)]
         return Some(Box::new(windows_ui::Scaled::new(inner, view)));
@@ -303,7 +292,8 @@ impl Plugin for GoaGen {
         };
         if let [l, r] = buffer.as_slice() {
             self.engine
-                .render(l, r, score, b, |timing, channel, note, vel| {
+                .render(l, r, score, b, |timing, track, note, vel| {
+                    let channel = music::channel(track);
                     ctx.send_event(if vel == 0 {
                         NoteEvent::NoteOff {
                             timing,
@@ -368,12 +358,12 @@ mod tests {
         assert_eq!(g.params.store.map(|p| p.settings.key), 11);
         assert_eq!(g.score.read().version, 1);
         g.params.store.0.lock().busy = true;
-        let run = g.task_executor();
-        run(ai::Task::Generate(Box::new(ai::Job {
+        let job = ai::Job {
             id: 0,
             settings: Default::default(),
             requests: vec![],
-        })));
+        };
+        run(&g.params, ai::Task::Generate(Box::new(job)));
         assert!(g.params.store.0.lock().current(1));
     }
 }

@@ -69,7 +69,7 @@ fn encode(song: &Song, bpm: u16, lane: Option<usize>) -> Vec<u8> {
             delta(&mut data, (event.tick - last) as u16 * (PPQ / 8));
             last = event.tick;
             let status = if event.velocity == 0 { 0x80 } else { 0x90 };
-            data.extend([status | event.track, event.pitch, event.velocity]);
+            data.extend([status | channel(event.track), event.pitch, event.velocity]);
         }
         delta(&mut data, (128 - last) as u16 * (PPQ / 8));
         data.extend([0xff, 0x2f, 0]);
@@ -133,8 +133,10 @@ mod tests {
             assert_eq!(&bytes[26..26 + name.len()], name.as_bytes());
             assert!(bytes
                 .windows(3)
-                .any(|v| v == [0x90 | i as u8, 48 + i as u8, 100]));
+                .any(|v| v == [0x90 | channel(i as u8), 48 + i as u8, 100]));
         }
+        // 0-based, so 9 is the drum channel.
+        assert!((0..N as u8).all(|i| channel(i) != 9));
         p.song.tracks[0].clear();
         assert!(drag_file(&p.song, 145, Some(0)).is_err());
         assert_eq!(

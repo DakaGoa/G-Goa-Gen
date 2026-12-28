@@ -1,6 +1,6 @@
 [package]
 name = "goa-gen"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 
 [lib]
@@ -26,6 +26,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security_Credentials",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_System_SystemServices",
     "Win32_System_Threading",

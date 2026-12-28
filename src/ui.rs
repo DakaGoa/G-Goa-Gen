@@ -422,7 +422,7 @@ fn settings(ui: &mut Ui, s: &mut Settings) {
         pair.swap(0, 1);
     }
     if button(ui, rect(259., 377., 53., 24.), "Clear", false, MINT)
-        .on_hover_text("Remove both artist presets and clear the direction prompt.")
+        .on_hover_text("Remove both artist presets. A direction you typed stays.")
         .clicked()
     {
         pair = [None; 2];
@@ -629,7 +629,7 @@ fn arrangement(ui: &mut Ui, p: &Parameters, project: &mut Project) -> Option<usi
                 .on_hover_text(format!(
                     "Drag {} MIDI into the DAW  •  Channel {}  •  {} notes",
                     TRACKS[i],
-                    i + 1,
+                    channel(i as u8) + 1,
                     notes.len()
                 ))
                 .drag_started_by(PointerButton::Primary)
@@ -654,7 +654,7 @@ fn arrangement(ui: &mut Ui, p: &Parameters, project: &mut Project) -> Option<usi
             .on_hover_text(format!(
                 "Drag only {} into your DAW as a MIDI file. Channel {}.",
                 TRACKS[i],
-                i + 1
+                channel(i as u8) + 1
             ));
         for dx in [7., 11.] {
             for dy in [-4., 0., 4.] {
@@ -747,7 +747,6 @@ fn arrangement(ui: &mut Ui, p: &Parameters, project: &mut Project) -> Option<usi
 
 #[derive(Default)]
 pub struct Panel {
-    export: ExportWorker,
     keys: [String; 3],
     /// Off in tests, so they never touch the user's stored keys.
     vault: bool,
@@ -1073,7 +1072,6 @@ impl Panel {
         ctx: &Context,
         setter: &ParamSetter,
         params: &Arc<Parameters>,
-        executor: &AsyncExecutor<GoaGen>,
     ) {
         CentralPanel::default()
             .frame(Frame::new().fill(BASE))
@@ -1112,18 +1110,17 @@ impl Panel {
                     (w.project.song.clone(), w.project.settings.bpm)
                 });
                 drop(w);
-                if let Some((song,bpm))=save {self.export.start(params,song,bpm);}
-                if let Some(task) = task {
-                    executor.execute_background(ai::Task::Generate(Box::new(task)));
+                if let Some((song,bpm))=save {background(params,move |p|export_midi(p,song,bpm));}
+                let generate = task.map(|job| ai::Task::Generate(Box::new(job)));
+                for task in generate.into_iter().chain(self.check_task.take()) {
+                    background(params, move |p| run(p, task));
                 }
-                if let Some(task)=self.check_task.take(){executor.execute_background(task);}
                 if button(ui,rect(877.,15.,61.,34.),"About",false,MINT).on_hover_text("View the installed version and production tips.").clicked(){self.about=true;}
                 if self.about{self.show_about(ctx);
                 }
             });
         #[cfg(windows)]
         params.view.typing.store(ctx.wants_keyboard_input(), Relaxed);
-        ctx.request_repaint_after(std::time::Duration::from_millis(30));
     }
 }
 

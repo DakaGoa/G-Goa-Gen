@@ -1,4 +1,4 @@
-# Goa-Gen AI MIDI 2.0.0
+# Goa-Gen AI MIDI 2.0.1
 
 Goa trance MIDI generator for Windows x64. VST3 and CLAP instrument with stereo audio and one MIDI output.
 
@@ -25,10 +25,12 @@ Open **API settings**, pick a tab, then type or paste a key. **Check key & list 
 | Claude | `claude-sonnet-5-6` | `ANTHROPIC_API_KEY` |
 
 - Keys are kept in Windows Credential Manager as `Goa-Gen AI MIDI/<provider>`. They are never written to projects. **Clear** removes a key.
-- Switch on several providers to use them together. They run at the same time and share the tracks. If one fails, you keep what the others wrote. Each provider can charge for its request.
+- Switch on several providers to use them together. They run at the same time and share the tracks. If one fails or leaves a track empty, you keep the rest. Each provider can charge for its request.
 - The plugin needs API keys. It does not use a ChatGPT, Codex or Claude app login.
 
 ## Artist styles
+
+Picking an artist fills in a direction only if the text box is empty or still holds a preset. Names you type are recognised and replaced before anything is sent.
 
 An artist preset sends style notes and asks for a new motif. It does not send songs or melodies. The plugin then moves about one note in every four to a neighbouring note of the scale, so the result also differs from what the model wrote. This applies to every track except Pad, Drone and lines with fewer than three different notes. There is no comparison with released music, so listen before you publish.
 
@@ -36,7 +38,7 @@ An artist preset sends style notes and asks for a new motif. It does not send so
 
 - Notes sit on a 1/32 grid. MIDI files use 960 PPQ. Notes from 1.x projects are converted when they load.
 - The preview synth has 64 voices, processed eight at a time with SIMD (`wide`).
-- MIDI channels: 1 Lead, 2 Bass, 3 SeqBass, 4 ArpBass, 5 Arp, 6 303/ACID, 7 Pad, 8 Synth, 9 Sequence, 10 FX, 11 Drone.
+- MIDI channels: 1 Lead, 2 Bass, 3 SeqBass, 4 ArpBass, 5 Arp, 6 303/ACID, 7 Pad, 8 Synth, 9 Sequence, 12 FX, 11 Drone. FX skips channel 10 because General MIDI players use it for drums.
 
 ## Build
 
