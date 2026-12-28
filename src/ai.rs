@@ -186,6 +186,16 @@ impl Provider {
             _ => None,
         }
     }
+    fn tokens(self, reply: &Value) -> Option<u64> {
+        match self {
+            Self::Gemini => reply["usageMetadata"]["totalTokenCount"].as_u64(),
+            Self::Codex => reply["usage"]["total_tokens"].as_u64(),
+            Self::Claude => {
+                let used = &reply["usage"];
+                Some(used["input_tokens"].as_u64()? + used["output_tokens"].as_u64()?)
+            }
+        }
+    }
     fn text(self, reply: &Value) -> String {
         let mut text = String::new();
         let mut append = |parts: &Value| {
@@ -311,7 +321,11 @@ fn read_update(code: u16, release: &Value, current: &str) -> Update {
     match code {
         200 => {}
         404 => return Err("No version has been published online yet.".into()),
-        _ => return Err(format!("GitHub could not answer ({code}). Try again later.")),
+        _ => {
+            return Err(format!(
+                "GitHub could not answer ({code}). Try again later."
+            ))
+        }
     }
     let parse = |v: &str| -> Option<[u32; 3]> {
         let parts: Result<Vec<u32>, _> = v.split('.').map(str::parse).collect();
@@ -323,11 +337,82 @@ fn read_update(code: u16, release: &Value, current: &str) -> Update {
     Ok((Some(found) > parse(current)).then(|| latest.to_owned()))
 }
 
+/// What a provider has used, as far as it tells.
+#[derive(Default)]
+pub struct Usage {
+    /// Each plan limit with the percentage used. `None` until the app has answered.
+    pub limits: Option<Limits>,
+    /// Percentage points of those limits that the last generation took.
+    pub spent: Vec<(String, u8)>,
+    /// With an API key, the size of the last generation.
+    pub tokens: Option<u64>,
+    /// When the app was last asked.
+    pub asked: Option<std::time::Instant>,
+}
+pub type Limits = Result<Vec<(String, u8)>, String>;
+
+impl Usage {
+    /// `before` is what the limits showed when the generation began.
+    pub fn record(&mut self, before: &Limits, after: Limits) {
+        self.spent.clear();
+        if let (Ok(before), Ok(after)) = (before, &after) {
+            for (name, now) in after {
+                // A limit that was reset meanwhile has no difference to show.
+                let was = before.iter().find(|(n, was)| n == name && was <= now);
+                self.spent
+                    .extend(was.map(|(n, was)| (n.clone(), now - was)));
+            }
+        }
+        self.limits = Some(after);
+        self.asked = Some(std::time::Instant::now());
+    }
+
+    pub fn describe(&self, p: Provider, app: bool) -> String {
+        if !app {
+            let last = match self.tokens {
+                Some(n) if n >= 1000 => {
+                    format!("Last generation: {},{:03} tokens", n / 1000, n % 1000)
+                }
+                Some(n) => format!("Last generation: {n} tokens"),
+                None => "Generate once to see how many tokens a loop uses.".into(),
+            };
+            let name = p.name();
+            return format!("{last}\n{name} does not tell an API key how much is left. See your account on its website.");
+        }
+        let limits = match &self.limits {
+            None => return "Reading how much is left…".into(),
+            Some(Err(e)) => return e.clone(),
+            Some(Ok(limits)) => limits,
+        };
+        let mut lines: Vec<_> = limits
+            .iter()
+            .map(|(name, used)| {
+                let left = 100 - used;
+                match self.spent.iter().find(|(n, _)| n == name) {
+                    Some((_, 0)) => format!("{name}: {left}% left  •  last generation under 1%"),
+                    Some((_, n)) => format!("{name}: {left}% left  •  last generation {n}%"),
+                    None => format!("{name}: {left}% left"),
+                }
+            })
+            .collect();
+        if self.spent.is_empty() {
+            lines.push("Generate once to see how much a loop uses.".into());
+        }
+        lines.join("\n")
+    }
+}
+
 pub enum Task {
+    /// Ask the provider's own app what is left.
+    Usage(Provider),
     Generate(Box<Job>),
     Update(std::sync::Weak<Mutex<Option<Update>>>),
     /// Without a key, the provider's own app is asked.
-    Check(Provider, Option<String>, std::sync::Weak<Mutex<Option<Models>>>),
+    Check(
+        Provider,
+        Option<String>,
+        std::sync::Weak<Mutex<Option<Models>>>,
+    ),
 }
 use parking_lot::Mutex;
 
@@ -346,12 +431,20 @@ pub struct Take {
 }
 
 impl Job {
-    pub fn run(&self) -> Result<Take, String> {
-        let mut take = self.run_with(generate)?;
-        if references(&self.settings)[0].is_some() {
-            depart(&mut take.song, &self.settings.pitches());
+    /// The result, and the tokens each provider billed to a key.
+    pub fn run(&self) -> (Result<Take, String>, [Option<u64>; 3]) {
+        let tokens = Mutex::new([None; 3]);
+        let mut result = self.run_with(|s, p, key| {
+            let (song, model, used) = generate(s, p, key)?;
+            tokens.lock()[p as usize] = used;
+            Ok((song, model))
+        });
+        if let Ok(take) = &mut result {
+            if references(&self.settings)[0].is_some() {
+                depart(&mut take.song, &self.settings.pitches());
+            }
         }
-        Ok(take)
+        (result, tokens.into_inner())
     }
 
     fn run_with(
@@ -396,12 +489,16 @@ impl Job {
                 }
                 let call = &call;
                 handles.push(scope.spawn(move || {
-                    call(&s, *provider, key.as_deref()).map_err(|e| format!("{} • {e}", provider.name()))
+                    call(&s, *provider, key.as_deref())
+                        .map_err(|e| format!("{} • {e}", provider.name()))
                 }));
             }
             handles
                 .into_iter()
-                .map(|h| h.join().map_err(|_| "Generation thread failed".to_string())?)
+                .map(|h| {
+                    h.join()
+                        .map_err(|_| "Generation thread failed".to_string())?
+                })
                 .collect()
         });
         let (mut drafts, mut problems) = (Vec::new(), Vec::new());
@@ -472,14 +569,19 @@ impl Job {
     }
 }
 
-pub fn generate(s: &Settings, p: Provider, key: Option<&str>) -> Result<(Song, String), String> {
+/// The parts, the model that wrote them, and the tokens billed to a key.
+pub fn generate(
+    s: &Settings,
+    p: Provider,
+    key: Option<&str>,
+) -> Result<(Song, String, Option<u64>), String> {
     let mut model = s.models[p as usize].trim();
     let Some(key) = key else {
         if !p.valid_model(model) {
             return Err("Enter a valid model ID in API settings.".into());
         }
         let said = crate::app::ask(p, model, &prompt(s), &schema(s).to_string())?;
-        return Ok((parse(s, &said)?, model.into()));
+        return Ok((parse(s, &said)?, model.into(), None));
     };
     let agent = agent(300);
     let (mut retried, mut plain) = (false, false);
@@ -491,7 +593,7 @@ pub fn generate(s: &Settings, p: Provider, key: Option<&str>) -> Result<(Song, S
                 if let Some(why) = p.cut_short(&raw) {
                     return Err(why.into());
                 }
-                return Ok((parse(s, &p.text(&raw))?, model.to_string()));
+                return Ok((parse(s, &p.text(&raw))?, model.to_string(), p.tokens(&raw)));
             }
             Err(e) if e.code == 400 && !plain => plain = true,
             Err(e) if matches!(e.code, 429 | 503 | 529) && !retried => {
@@ -499,9 +601,7 @@ pub fn generate(s: &Settings, p: Provider, key: Option<&str>) -> Result<(Song, S
                 std::thread::sleep(Duration::from_millis(1500));
             }
             Err(e)
-                if matches!(e.code, 404 | 503)
-                    && p == Provider::Gemini
-                    && model == p.model() =>
+                if matches!(e.code, 404 | 503) && p == Provider::Gemini && model == p.model() =>
             {
                 model = "gemini-3.1-flash-lite";
             }
@@ -675,8 +775,9 @@ fn parse(s: &Settings, text: &str) -> Result<Song, String> {
         .trim_start_matches("```json")
         .trim_matches('`')
         .trim();
-    let raw: Value = serde_json::from_str(body)
-        .map_err(|_| "The model did not return valid MIDI data. Try again or pick another model.")?;
+    let raw: Value = serde_json::from_str(body).map_err(|_| {
+        "The model did not return valid MIDI data. Try again or pick another model."
+    })?;
     let mut song = Song::new(s);
     let pitches = s.pitches();
     let (lo, hi, blo, bhi) = s.profile();
@@ -863,7 +964,12 @@ mod tests {
             for (i, t) in song.tracks.iter_mut().enumerate() {
                 if s.selected[i] {
                     *t = [0, 32, 64, 96]
-                        .map(|start| Note { start, pitch: 67, len: 2, vel: 75 })
+                        .map(|start| Note {
+                            start,
+                            pitch: 67,
+                            len: 2,
+                            vel: 75,
+                        })
                         .to_vec();
                 }
             }
@@ -898,7 +1004,9 @@ mod tests {
             assert_eq!(cursor,"a+b"); json!({"models":[{"name":"models/flash","supportedGenerationMethods":["generateContent"]}]})
         })).unwrap();
         assert_eq!(ids, ["flash"]);
-        assert!(Provider::Codex.collect_models(|_| Err("denied".into())).is_err());
+        assert!(Provider::Codex
+            .collect_models(|_| Err("denied".into()))
+            .is_err());
     }
     #[test]
     fn response_envelopes_and_boundaries() {
@@ -935,7 +1043,9 @@ mod tests {
         ] {
             assert!(parse(&s, bad).is_err());
         }
-        assert!(Provider::Claude.cut_short(&json!({"stop_reason":"max_tokens"})).is_some());
+        assert!(Provider::Claude
+            .cut_short(&json!({"stop_reason":"max_tokens"}))
+            .is_some());
         assert!(Provider::Codex
             .cut_short(&json!({"incomplete_details":{"reason":"max_output_tokens"}}))
             .is_some());
@@ -947,7 +1057,11 @@ mod tests {
         let quota = json!({"error":{"code":"insufficient_quota","message":"You exceeded"}});
         assert!(explain(429, &quota, "sk-1").contains("no credit"));
         assert!(explain(401, &json!({"error":{"message":"bad sk-1"}}), "sk-1").starts_with("Key"));
-        let echoed = explain(400, &json!({"error":{"message":"bad\n value sk-1"}}), "sk-1");
+        let echoed = explain(
+            400,
+            &json!({"error":{"message":"bad\n value sk-1"}}),
+            "sk-1",
+        );
         assert!(echoed.contains("bad value •••") && !echoed.contains("sk-1"));
         assert!(explain(500, &Value::Null, "sk-1").contains("HTTP 500"));
     }

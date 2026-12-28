@@ -1227,6 +1227,38 @@ mod tests {
     }
 
     #[test]
+    fn hovering_a_provider_shows_what_it_used_and_what_is_left() {
+        let mut b = Bench::new(Skin::Graphite);
+        b.panel.auto[Provider::Claude as usize] = true;
+        let tip = |b: &mut Bench, name: &str| {
+            b.frame(vec![Event::PointerGone]);
+            b.point(b.find(name).center());
+            b.settle();
+            let mut all = b.texts().into_iter().map(|(_, t)| t);
+            all.find(|t| t.starts_with("Toggle providers")).expect("no tip")
+        };
+        assert!(tip(&mut b, "Claude").ends_with("Reading how much is left…"));
+        let asked = b.panel.check_task.take();
+        assert!(matches!(asked, Some(ai::Task::Usage(Provider::Claude))));
+        let limits = |session, week| Ok(vec![("Session".into(), session), ("Week".into(), week)]);
+        b.params.store.0.lock().usage[2].limits = Some(limits(48, 60));
+        let text = tip(&mut b, "Claude");
+        assert!(text.contains("Session: 52% left\nWeek: 40% left\nGenerate once"), "{text}");
+        assert!(b.panel.check_task.is_none(), "asks once a minute at most");
+        b.params.store.0.lock().usage[2].record(&limits(48, 60), limits(51, 60));
+        let text = tip(&mut b, "Claude");
+        assert!(text.contains("Session: 49% left  •  last generation 3%"), "{text}");
+        assert!(text.contains("Week: 40% left  •  last generation under 1%"), "{text}");
+        // The session limit was reset during the generation.
+        b.params.store.0.lock().usage[2].record(&limits(97, 60), limits(2, 60));
+        assert!(tip(&mut b, "Claude").contains("Session: 98% left\n"));
+        b.params.store.0.lock().usage[0].tokens = Some(12_045);
+        let text = tip(&mut b, "Gemini");
+        assert!(text.contains("Last generation: 12,045 tokens\nGemini does not"), "{text}");
+        assert!(b.panel.check_task.is_none());
+    }
+
+    #[test]
     fn a_long_prompt_shrinks_and_scrolls_inside_its_box() {
         for skin in Skin::ALL {
             let mut b = Bench::new(skin);

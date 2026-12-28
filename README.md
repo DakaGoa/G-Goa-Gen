@@ -1,4 +1,4 @@
-# Goa-Gen AI MIDI 2.3.0
+# Goa-Gen AI MIDI 2.4.0
 
 Goa trance MIDI generator for Windows x64. VST3 and CLAP instrument with stereo audio and one MIDI output.
 
@@ -30,6 +30,7 @@ Close your DAW, copy `target\bundled\Goa-Gen AI MIDI.vst3` to `C:\Program Files\
 - Keys are kept in Windows Credential Manager as `Goa-Gen AI MIDI/<provider>`. They are never written to projects. **Clear** removes a key.
 - Switch on several providers to use them together. They run at the same time and share the tracks. If one fails or leaves a track empty, you keep the rest. Each provider can charge for its request.
 - Gemini always needs an API key.
+- Point at **Gemini**, **Codex** or **Claude** to see what is left and what the last generation used. Through the Claude Code and Codex apps this is a percentage of each plan limit, compared before and after, so other work on the same account in that time is included. With an API key it is the number of tokens, because providers do not tell a key what is left.
 
 ## Artist styles
 

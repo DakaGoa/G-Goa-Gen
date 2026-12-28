@@ -22,6 +22,7 @@ struct Workspace {
     audio: triple_buffer::Input<Score>,
     version: u64,
     busy: bool,
+    usage: [ai::Usage; 3],
     exporting: bool,
     #[cfg(windows)]
     drag_files: Vec<tempfile::TempPath>,
@@ -124,6 +125,11 @@ fn export_midi(params: &Parameters, song: music::Song, bpm: u16) {
 fn run(params: &Parameters, task: ai::Task) {
     let job = match task {
         ai::Task::Generate(job) => job,
+        ai::Task::Usage(p) => {
+            let limits = app::limits(p);
+            params.store.0.lock().usage[p as usize].limits = Some(limits);
+            return;
+        }
         ai::Task::Update(slot) => {
             if let Some(slot) = slot.upgrade() {
                 let result = ai::check_update();
@@ -145,11 +151,31 @@ fn run(params: &Parameters, task: ai::Task) {
     if !params.store.0.lock().current(job.id) {
         return;
     }
-    let result = job.run();
-    let mut w = params.store.0.lock();
-    if !w.current(job.id) {
-        return;
+    let apps = job.requests.iter().filter(|(_, key)| key.is_none());
+    let apps: Vec<_> = apps.map(|(p, _)| *p).collect();
+    let ((result, tokens), before) = std::thread::scope(|scope| {
+        // Read beside the request, which takes far longer, so nobody waits for it.
+        let before: Vec<_> = apps.iter().map(|&p| scope.spawn(move || app::limits(p))).collect();
+        let done = job.run();
+        let before = before.into_iter().map(|h| h.join().unwrap_or(Err(String::new())));
+        (done, before.collect::<Vec<_>>())
+    });
+    {
+        let mut w = params.store.0.lock();
+        for (usage, used) in w.usage.iter_mut().zip(tokens) {
+            usage.tokens = used.or(usage.tokens);
+        }
+        if w.current(job.id) {
+            finish(&mut w, result);
+        }
     }
+    for (p, before) in apps.into_iter().zip(before) {
+        let after = app::limits(p);
+        params.store.0.lock().usage[p as usize].record(&before, after);
+    }
+}
+
+fn finish(w: &mut Workspace, result: Result<ai::Take, String>) {
     match result {
         Ok(take) => {
             if take.song.same_phrasing(&w.project.song) {
@@ -185,6 +211,7 @@ impl Default for GoaGen {
             audio,
             version: 0,
             busy: false,
+            usage: Default::default(),
             exporting: false,
             #[cfg(windows)]
             drag_files: vec![],

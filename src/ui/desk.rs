@@ -763,7 +763,19 @@ impl Desk<'_> {
     pub fn provider(&mut self, ui: &Ui, r: Rect, j: usize, paint: impl FnOnce(&Ui, &Hit)) {
         let p = Provider::ALL[j];
         let on = self.set().providers().any(|x| x == p);
-        let tip = "Toggle providers. Select multiple to compose together.";
+        let i = p as usize;
+        let app = self.panel.auto[i];
+        let idle = !self.w.busy && self.panel.check_task.is_none();
+        let usage = &mut self.w.usage[i];
+        let old = usage.asked.is_none_or(|t| t.elapsed().as_secs() >= 60);
+        if app && old && idle && ui.rect_contains_pointer(r) {
+            usage.asked = Some(std::time::Instant::now());
+            self.panel.check_task = Some(ai::Task::Usage(p));
+        }
+        let tip = format!(
+            "Toggle providers. Select multiple to compose together.\n\n{}",
+            usage.describe(p, app)
+        );
         if press(ui, r, (p.name(), p.name()), on, tip, paint) {
             self.set().toggle(p);
         }
