@@ -303,12 +303,12 @@ fn schema(s: &Settings) -> Value {
 pub type Models = Result<Vec<String>, String>;
 /// The newer version, or `None` when this one is current.
 pub type Update = Result<Option<String>, String>;
-pub const RELEASES: &str = "https://github.com/DakaGoa/G-GoaGen/releases/latest";
+pub const RELEASES: &str = "https://github.com/DakaGoa/G-Goa-Gen/releases/latest";
 
 pub fn check_update() -> Update {
     let failed = |_| "Could not reach GitHub. Check your network and retry.".to_owned();
     let mut reply = agent(20)
-        .get("https://api.github.com/repos/DakaGoa/G-GoaGen/releases/latest")
+        .get("https://api.github.com/repos/DakaGoa/G-Goa-Gen/releases/latest")
         .header("User-Agent", "Goa-Gen")
         .call()
         .map_err(failed)?;

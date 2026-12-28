@@ -1,6 +1,8 @@
 [package]
 name = "goa-gen"
-version = "2.4.0"
+version = "2.4.1"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/DakaGoa/G-Goa-Gen"
 edition = "2021"
 
 [lib]

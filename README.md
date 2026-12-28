@@ -1,17 +1,19 @@
-# Goa-Gen AI MIDI 2.4.0
+# Goa-Gen AI MIDI 2.4.1
 
-Goa trance MIDI generator for Windows x64. VST3 and CLAP instrument with stereo audio and one MIDI output.
+Free and open source Goa trance MIDI generator for Windows x64. It writes four-bar loops with Gemini, Codex and Claude, plays them, and lets you drag each sound into your DAW. VST3 and CLAP instrument with stereo audio and one MIDI output.
+
+![Goa-Gen AI MIDI](docs/goa-gen.png)
 
 ## Install
 
-Close your DAW, copy `target\bundled\Goa-Gen AI MIDI.vst3` to `C:\Program Files\Common Files\VST3` (or the `.clap` file to `C:\Program Files\Common Files\CLAP`), then rescan plugins. It has the same plugin ID as 1.x, so it replaces that version and opens its projects.
+[Build the plugin](#build) first. Then close your DAW, copy `target\bundled\Goa-Gen AI MIDI.vst3` to `C:\Program Files\Common Files\VST3` (or the `.clap` file to `C:\Program Files\Common Files\CLAP`), then rescan plugins. It has the same plugin ID as 1.x, so it replaces that version and opens its projects.
 
 ## Use
 
 - **Preview** plays the loop while the DAW is stopped. **Host sync** follows the DAW. **M** mutes, **S** solos, and clicking a note plays it.
 - **Drag** beside a track drops only that sound into the DAW, for example just Arp or just Bass. The drag button at the top drops the full loop. **Export** saves a file.
 - **In FL Studio:** drop a single sound on a channel in the Channel rack. Drop the full loop on the empty workspace, answer the save question, then untick **Start new project** in the import window. You get one named channel per sound. The Playlist does not take MIDI files.
-- **Settings** at the top has the skins, tips, contact links and the version. **Check for updates** asks GitHub (`DakaGoa/G-GoaGen` releases, tags like `v2.2.0`) only when you click it, and never installs anything. Skins: **Original**, **Silver Box**, **Porcelain**, **Graphite** and **Emerald**. All have the same controls, though a few look different: tracks switch on with a light, a slider switch or a tick, and Root key is a knob in Silver Box. In Graphite, click a track to see it in the piano roll. The skin is remembered for every project.
+- **Settings** at the top has the skins, tips, contact links and the version. **Check for updates** asks GitHub (`DakaGoa/G-Goa-Gen` releases, tags like `v2.2.0`) only when you click it, and never installs anything. Skins: **Original**, **Silver Box**, **Porcelain**, **Graphite** and **Emerald**. All have the same controls, though a few look different: tracks switch on with a light, a slider switch or a tick, and Root key is a knob in Silver Box. In Graphite, click a track to see it in the piano roll. The skin is remembered for every project.
 - The size menu at the top goes from 75% to 300%, as far as your screen allows. **Auto** picks a size for the screen.
 - Hover over a control for a short explanation.
 
@@ -47,3 +49,13 @@ An artist preset sends style notes and asks for a new motif. It does not send so
 ## Build
 
 Needs stable Rust (MSVC), the Visual Studio C++ build tools and CMake. `.\build.ps1` runs the tests, builds with Cargo and writes both plugin files to `target\bundled`. It does not install them.
+
+## Contact
+
+For any suggestions feel free to contact me: dakagoaprojects@gmail.com or https://dakagoa.com/
+
+## License
+
+Copyright (C) 2026 David Jeremic. Free software under the [GNU General Public License](LICENSE), version 3 or later, without any warranty. You can use, share and change it. If you pass on a changed version, publish its source under the same license.
+
+This is an independent project. It is not made or endorsed by Google, OpenAI, Anthropic or any artist named in it.
