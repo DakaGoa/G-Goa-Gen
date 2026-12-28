@@ -61,9 +61,7 @@ pub struct View {
     pub typing: AtomicBool,
 }
 
-fn size_file() -> Option<std::path::PathBuf> {
-    Some(Path::new(&std::env::var_os("APPDATA")?).join("Goa-Gen/interface-size.txt"))
-}
+const SIZE_FILE: &str = "interface-size.txt";
 fn cap_percent(w: i32, h: i32, factor: f32) -> u32 {
     let room = ((w - 32) as f32 / ui::WIDTH as f32).min((h - 110) as f32 / ui::HEIGHT as f32);
     ((room * 100. / factor).floor() as u32).max(40)
@@ -80,7 +78,7 @@ fn pick(choice: u32, cap: u32) -> u32 {
 
 impl View {
     pub fn load() -> Self {
-        let saved = size_file().and_then(|f| std::fs::read_to_string(f).ok());
+        let saved = ui::preference(SIZE_FILE).and_then(|f| std::fs::read_to_string(f).ok());
         Self {
             choice: AtomicU32::new(
                 saved
@@ -106,9 +104,7 @@ impl View {
         self.choice.store(percent, Relaxed);
         let hwnd = HWND(self.frame.load(Relaxed) as _);
         let _ = unsafe { PostMessageW(Some(hwnd), RESIZE, WPARAM(0), LPARAM(0)) };
-        let file = size_file().ok_or(std::io::ErrorKind::NotFound)?;
-        std::fs::create_dir_all(file.parent().unwrap())?;
-        std::fs::write(file, percent.to_string())
+        ui::remember(SIZE_FILE, &percent.to_string())
     }
     /// The size to use on the screen that shows `window`.
     fn wanted(&self, window: HWND) -> u32 {

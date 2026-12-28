@@ -227,12 +227,7 @@ impl Plugin for GoaGen {
         let inner = create_egui_editor(
             params.editor.clone(),
             ui::Panel::default(),
-            |ctx, panel| {
-                ui::configure(ctx);
-                if !cfg!(test) {
-                    panel.load_keys();
-                }
-            },
+            |ctx, panel| panel.open(ctx),
             move |ctx, setter, ui| ui.draw(ctx, setter, &params),
         )?;
         #[cfg(windows)]

@@ -6,117 +6,182 @@ use crate::{
 use nih_plug_egui::egui::*;
 use std::f32::consts::TAU;
 
+mod desk;
+mod emerald;
+mod graphite;
+mod original;
+mod porcelain;
+mod silver;
+use desk::*;
+
 pub const WIDTH: u32 = 1120;
 pub const HEIGHT: u32 = 704;
-const BASE: Color32 = rgb(10, 14, 18);
-const PANEL: Color32 = rgb(19, 25, 31);
-const FIELD: Color32 = rgb(29, 37, 45);
-const LINE: Color32 = rgb(43, 54, 64);
-const INK: Color32 = rgb(234, 241, 244);
-const SUB: Color32 = rgb(160, 176, 190);
-const MINT: Color32 = rgb(66, 234, 182);
-const ORANGE: Color32 = rgb(255, 166, 95);
-const COLORS: [Color32; N] = [
-    MINT,
-    rgb(203, 143, 255),
-    rgb(149, 151, 255),
-    rgb(185, 151, 255),
-    rgb(99, 180, 255),
-    ORANGE,
-    rgb(255, 142, 191),
-    rgb(85, 224, 244),
-    rgb(245, 209, 106),
-    rgb(238, 130, 255),
-    rgb(255, 111, 137),
-];
-const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
-    Color32::from_rgb(r, g, b)
+
+/// A choice kept for this Windows user, in every project.
+pub fn preference(name: &str) -> Option<std::path::PathBuf> {
+    let folder = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("Goa-Gen");
+    Some(folder.join(name))
 }
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
-    Rect::from_min_size(pos2(x, y), vec2(w, h))
-}
-fn label(ui: &Ui, x: f32, y: f32, size: f32, color: Color32, text: impl ToString) {
-    ui.painter().text(
-        pos2(x, y),
-        Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(size),
-        color,
-    );
-}
-fn line(ui: &Ui, x: f32, y: f32, w: f32) {
-    ui.painter().hline(x..=x + w, y, Stroke::new(1.0f32, LINE));
-}
-fn panel(ui: &Ui, bounds: Rect) {
-    ui.painter().rect(
-        bounds,
-        10,
-        PANEL,
-        Stroke::new(1.0f32, LINE),
-        StrokeKind::Inside,
-    );
-}
-fn button(ui: &mut Ui, bounds: Rect, name: &str, active: bool, color: Color32) -> Response {
-    let hover = ui.rect_contains_pointer(bounds);
-    let fill = if active {
-        PANEL.lerp_to_gamma(color, if hover { 0.26 } else { 0.13 })
-    } else if hover {
-        LINE
-    } else {
-        FIELD
-    };
-    let border = if active {
-        PANEL.lerp_to_gamma(color, 0.48)
-    } else {
-        LINE
-    };
-    ui.put(
-        bounds,
-        Button::new(RichText::new(name).size(13.).color(if active {
-            color
-        } else if hover {
-            INK
-        } else {
-            SUB
-        }))
-        .fill(fill)
-        .stroke((1., border))
-        .corner_radius(5),
-    )
-    .on_hover_cursor(CursorIcon::PointingHand)
-}
-fn primary(ui: &mut Ui, bounds: Rect, name: &str) -> Response {
-    let fill = if ui.rect_contains_pointer(bounds) {
-        rgb(112, 251, 203)
-    } else {
-        MINT
-    };
-    ui.put(
-        bounds,
-        Button::new(RichText::new(name).strong().color(BASE).size(15.))
-            .fill(fill)
-            .stroke(Stroke::NONE)
-            .corner_radius(6),
-    )
-    .on_hover_cursor(CursorIcon::PointingHand)
+pub fn remember(name: &str, value: &str) -> std::io::Result<()> {
+    let file = preference(name).ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(file.parent().unwrap())?;
+    std::fs::write(file, value)
 }
 
-pub fn configure(ctx: &Context) {
-    let mut v = Visuals::dark();
-    v.panel_fill = BASE;
-    v.window_fill = PANEL;
-    v.window_stroke = Stroke::new(1.0f32, LINE);
-    v.override_text_color = Some(INK);
-    v.extreme_bg_color = BASE;
-    v.faint_bg_color = FIELD;
-    v.widgets.inactive.bg_fill = FIELD;
-    v.widgets.inactive.weak_bg_fill = FIELD;
-    v.widgets.hovered.weak_bg_fill = LINE;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0f32, MINT);
-    v.widgets.active.bg_stroke = Stroke::new(1.0f32, MINT);
-    v.selection.bg_fill = rgb(18, 100, 83);
-    v.selection.stroke = Stroke::new(1.0f32, MINT);
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Skin {
+    #[default]
+    Original,
+    Silver,
+    Porcelain,
+    Graphite,
+    Emerald,
+}
+
+/// Colours for the window, its menus and its dialogs. Each skin adds its own on top.
+pub struct Palette {
+    light: bool,
+    base: Color32,
+    panel: Color32,
+    field: Color32,
+    line: Color32,
+    ink: Color32,
+    sub: Color32,
+    /// Filled buttons, and the text on them.
+    accent: Color32,
+    on_accent: Color32,
+    /// Coloured text on a panel.
+    note: Color32,
+    warn: Color32,
+    select: Color32,
+}
+
+type Layer = fn(&mut Ui, &mut Desk);
+
+impl Skin {
+    const ALL: [Self; 5] = [
+        Self::Original,
+        Self::Silver,
+        Self::Porcelain,
+        Self::Graphite,
+        Self::Emerald,
+    ];
+    const FILE: &'static str = "skin.txt";
+    fn load() -> Self {
+        let saved = preference(Self::FILE).and_then(|f| std::fs::read_to_string(f).ok());
+        let saved = saved.unwrap_or_default();
+        let known = |s: &Self| s.name() == saved.trim();
+        Self::ALL.into_iter().find(known).unwrap_or_default()
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::Silver => "Silver Box",
+            Self::Porcelain => "Porcelain",
+            Self::Graphite => "Graphite",
+            Self::Emerald => "Emerald",
+        }
+    }
+    fn about(self) -> &'static str {
+        match self {
+            Self::Original => "Dark, with mint accents",
+            Self::Silver => "Metal, knobs and step lights",
+            Self::Porcelain => "Light, a colour per track",
+            Self::Graphite => "Dark, with a big piano roll",
+            Self::Emerald => "Green, with a tile per track",
+        }
+    }
+    fn palette(self) -> &'static Palette {
+        match self {
+            Self::Original => &original::PALETTE,
+            Self::Silver => &silver::PALETTE,
+            Self::Porcelain => &porcelain::PALETTE,
+            Self::Graphite => &graphite::PALETTE,
+            Self::Emerald => &emerald::PALETTE,
+        }
+    }
+    /// The part that always works, then the part that rests while a request runs.
+    fn layers(self) -> (Layer, Layer) {
+        match self {
+            Self::Original => (original::live, original::setup),
+            Self::Silver => (silver::live, silver::setup),
+            Self::Porcelain => (porcelain::live, porcelain::setup),
+            Self::Graphite => (graphite::live, graphite::setup),
+            Self::Emerald => (emerald::live, emerald::setup),
+        }
+    }
+    fn miniature(self, m: &Mini) {
+        match self {
+            Self::Original => original::miniature(m),
+            Self::Silver => silver::miniature(m),
+            Self::Porcelain => porcelain::miniature(m),
+            Self::Graphite => graphite::miniature(m),
+            Self::Emerald => emerald::miniature(m),
+        }
+    }
+    /// Text, strong text and display text, from the fonts that come with Windows. A missing file
+    /// leaves egui's own font in its place.
+    fn fonts(self) -> FontDefinitions {
+        let files = match self {
+            Self::Original => ["", "", ""],
+            Self::Silver => ["bahnschrift", "bahnschrift", "consolab"],
+            Self::Porcelain | Self::Graphite => ["segoeui", "seguisb", "seguisb"],
+            Self::Emerald => ["segoeui", "seguisb", "pala"],
+        };
+        let mut fonts = FontDefinitions::default();
+        let folder = std::env::var_os("WINDIR").unwrap_or_default();
+        let folder = std::path::Path::new(&folder).join("Fonts");
+        let families = [FontFamily::Proportional, strong(0.).family, display(0.).family];
+        for (family, file) in families.into_iter().zip(files) {
+            let mut list = fonts.families[&FontFamily::Proportional].clone();
+            if !file.is_empty() {
+                if let Ok(bytes) = std::fs::read(folder.join(file).with_extension("ttf")) {
+                    // These carry their line gap below the letters, so they would sit too high.
+                    let y_offset_factor = match file {
+                        "pala" => 0.3,
+                        "bahnschrift" | "consolab" => 0.16,
+                        _ => 0.,
+                    };
+                    let data = FontData::from_owned(bytes).tweak(FontTweak {
+                        y_offset_factor,
+                        ..Default::default()
+                    });
+                    fonts.font_data.insert(file.into(), Arc::new(data));
+                    list.insert(0, file.into());
+                }
+            }
+            fonts.families.insert(family, list);
+        }
+        fonts
+    }
+}
+
+fn configure(ctx: &Context, skin: Skin) {
+    let c = skin.palette();
+    let mut v = if c.light {
+        Visuals::light()
+    } else {
+        Visuals::dark()
+    };
+    v.panel_fill = c.base;
+    v.window_fill = c.panel;
+    v.window_stroke = Stroke::new(1.0f32, c.line);
+    v.override_text_color = Some(c.ink);
+    v.extreme_bg_color = c.base;
+    v.faint_bg_color = c.field;
+    v.widgets.inactive.bg_fill = c.field;
+    v.widgets.inactive.weak_bg_fill = c.field;
+    v.widgets.hovered.weak_bg_fill = c.line;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0f32, c.accent);
+    v.widgets.active.bg_stroke = Stroke::new(1.0f32, c.accent);
+    v.selection.bg_fill = c.select;
+    v.selection.stroke = Stroke::new(1.0f32, c.accent);
+    if skin != Skin::Original {
+        // Controls that rest fade towards this.
+        v.widgets.noninteractive.weak_bg_fill = c.panel;
+    }
     ctx.set_visuals(v);
+    ctx.set_fonts(skin.fonts());
     ctx.style_mut(|s| {
         s.spacing.button_padding = vec2(6., 3.);
         s.spacing.interact_size.y = 22.;
@@ -128,25 +193,128 @@ pub fn configure(ctx: &Context) {
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 
-fn logo(ui: &Ui) {
-    let p = ui.painter();
-    let center = pos2(43., 32.);
-    for i in 0..12 {
-        let a = i as f32 * TAU / 12.;
-        let point = |da: f32, r: f32| center + Vec2::angled(a + da) * r;
-        p.add(Shape::closed_line(
-            vec![
-                point(0., 6.),
-                point(-0.34, 13.),
-                point(0., 22.),
-                point(0.34, 13.),
-            ],
-            Stroke::new(1.25f32, if i % 2 == 0 { MINT } else { rgb(39, 166, 153) }),
-        ));
+// Drawing shared by the skins.
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+fn strong(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("strong".into()))
+}
+fn display(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("display".into()))
+}
+fn write(ui: &Ui, at: Pos2, side: Align2, font: FontId, color: Color32, text: impl ToString) {
+    ui.painter().text(at, side, text, font, color);
+}
+/// Text that starts at `x` and is centred on `y`.
+fn label(ui: &Ui, x: f32, y: f32, size: f32, color: Color32, text: impl ToString) {
+    let font = FontId::proportional(size);
+    write(ui, pos2(x, y), Align2::LEFT_CENTER, font, color, text);
+}
+fn centred(ui: &Ui, h: &Hit, font: FontId, color: Color32) {
+    write(ui, h.r.center(), Align2::CENTER_CENTER, font, color, h.text);
+}
+/// A line with round ends.
+fn rail(ui: &Ui, x: std::ops::RangeInclusive<f32>, y: f32, width: f32, color: Color32) {
+    let bar = Rect::from_x_y_ranges(x, y - width / 2. ..=y + width / 2.);
+    ui.painter().rect_filled(bar, width / 2., color);
+}
+/// The dots that mark something to drag.
+fn grip(ui: &Ui, x: f32, y: f32, color: Color32) {
+    for (dx, dy) in [(0., -5.), (0., 0.), (0., 5.), (5., -5.), (5., 0.), (5., 5.)] {
+        ui.painter()
+            .circle_filled(pos2(x + dx, y + dy), 1.35, color);
     }
-    p.circle_filled(center, 3.3, MINT);
-    label(ui, 78., 31., 26., INK, "Goa-Gen");
-    label(ui, 194., 33., 14., MINT, "AI MIDI");
+}
+/// A triangle to start, a square to stop.
+fn play_icon(ui: &Ui, at: Pos2, playing: bool, color: Color32) {
+    if playing {
+        let square = Rect::from_center_size(at, vec2(9., 9.));
+        ui.painter().rect_filled(square, 1, color);
+    } else {
+        let corners = [vec2(-4., -6.), vec2(6., 0.), vec2(-4., 6.)];
+        let corners = corners.map(|d| at + d).to_vec();
+        ui.painter()
+            .add(Shape::convex_polygon(corners, color, Stroke::NONE));
+    }
+}
+fn chevron(ui: &Ui, x: f32, y: f32, color: Color32) {
+    let points = [vec2(-4., -2.), vec2(0., 2.), vec2(4., -2.)];
+    let points = points.map(|d| pos2(x, y) + d).to_vec();
+    ui.painter()
+        .add(Shape::line(points, Stroke::new(1.6f32, color)));
+}
+/// Points on a circle, clockwise from the top.
+fn around(center: Pos2, r: f32, angle: f32) -> Pos2 {
+    center + vec2(angle.sin(), -angle.cos()) * r
+}
+/// Knobs and rings turn from here to the same angle on the other side.
+const SWEEP: f32 = -2.35;
+fn arc(ui: &Ui, center: Pos2, r: f32, to: f32, width: f32, color: Color32) {
+    let steps = (to * 40.).ceil().max(1.) as usize;
+    let at = |i: usize| SWEEP * (1. - 2. * to * i as f32 / steps as f32);
+    let points: Vec<_> = (0..=steps).map(|i| around(center, r, at(i))).collect();
+    for end in [points[0], points[steps]] {
+        ui.painter().circle_filled(end, width / 2., color);
+    }
+    ui.painter()
+        .add(Shape::line(points, Stroke::new(width, color)));
+}
+/// The mark of the plugin.
+fn lotus(p: &Painter, center: Pos2, r: f32, color: Color32) {
+    for i in 0..8 {
+        let a = i as f32 * TAU / 8.;
+        let tip = around(center, r, a);
+        // A quadratic curve out to the tip on one side and back on the other.
+        let edge = |side: f32, t: f32| {
+            let bend = around(center, r * 0.62, a + side * 0.42);
+            let u = 1. - t;
+            let v = center.to_vec2() * u * u + bend.to_vec2() * 2. * u * t + tip.to_vec2() * t * t;
+            v.to_pos2()
+        };
+        let mut petal: Vec<_> = (0..=8).map(|k| edge(-1., k as f32 / 8.)).collect();
+        petal.extend((1..8).rev().map(|k| edge(1., k as f32 / 8.)));
+        let color = color.gamma_multiply(if i % 2 == 0 { 1. } else { 0.55 });
+        p.add(Shape::convex_polygon(petal, color, Stroke::NONE));
+    }
+}
+
+/// A small picture of a skin, drawn with the current loop. Sizes are those of the real window.
+struct Mini<'a> {
+    p: &'a Painter,
+    at: Rect,
+    song: &'a Song,
+}
+impl Mini<'_> {
+    fn scale(&self) -> f32 {
+        self.at.width() / WIDTH as f32
+    }
+    fn spot(&self, x: f32, y: f32) -> Pos2 {
+        self.at.min + vec2(x, y) * self.scale()
+    }
+    fn fill(&self, area: [f32; 4], round: f32, color: Color32) {
+        let [x, y, w, h] = area;
+        let area = Rect::from_min_size(self.spot(x, y), vec2(w, h) * self.scale());
+        self.p.rect_filled(area, round * self.scale(), color);
+    }
+    fn notes(&self, i: usize, area: [f32; 4], height: f32, color: impl Fn(&Note) -> Color32) {
+        let [x, y, w, h] = area;
+        let notes = &self.song.tracks[i];
+        let low = notes.iter().map(|n| n.pitch).min().unwrap_or(0) as f32;
+        let high = notes.iter().map(|n| n.pitch).max().unwrap_or(0) as f32;
+        for n in notes {
+            let up = (n.pitch as f32 - low) / (high - low).max(7.);
+            let step = w / 128.;
+            let left = x + n.start as f32 * step;
+            let top = y + (1. - up) * (h - height);
+            let width = (n.len as f32 * step - 1.).max(5.);
+            self.fill([left, top, width, height], 0., color(n));
+        }
+    }
 }
 
 fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
@@ -155,605 +323,19 @@ fn set<P: Param>(setter: &ParamSetter, param: &P, value: P::Plain) {
     setter.end_set_parameter(param);
 }
 
-fn header(ui: &mut Ui, p: &Parameters, setter: &ParamSetter, kick: &mut bool) -> bool {
-    ui.painter()
-        .rect_filled(rect(0., 0., 1120., 64.), 0, rgb(14, 20, 25));
-    line(ui, 0., 63., 1120.);
-    logo(ui);
-    let host = p.host_bpm.load(Relaxed);
-    let playing = p.preview.load(Relaxed) || host > 0.;
-    let play = rect(343., 15., 104., 34.);
-    if button(
-        ui,
-        play,
-        if playing { "     Stop" } else { "     Preview" },
-        true,
-        MINT,
-    )
-    .on_hover_text(if host > 0. {
-        "Stop following the DAW and turn off Host sync."
-    } else if playing {
-        "Stop local playback."
-    } else {
-        "Loop the arrangement at the pattern tempo."
-    })
-    .clicked()
-    {
-        if host > 0. {
-            set(setter, &p.sync, false);
-        }
-        p.preview.store(!playing, Relaxed);
-    }
-    let pt = pos2(361., 32.);
-    if playing {
-        ui.painter()
-            .rect_filled(Rect::from_center_size(pt, vec2(9., 9.)), 1, MINT);
-    } else {
-        ui.painter().add(Shape::convex_polygon(
-            vec![pt + vec2(-4., -6.), pt + vec2(6., 0.), pt + vec2(-4., 6.)],
-            MINT,
-            Stroke::NONE,
-        ));
-    }
-    if button(
-        ui,
-        rect(455., 15., 92., 34.),
-        "Host sync",
-        p.sync.value(),
-        MINT,
-    )
-    .on_hover_text("Follow DAW play, stop, position and tempo. Preview uses the pattern tempo.")
-    .clicked()
-    {
-        set(setter, &p.sync, !p.sync.value());
-    }
-    if button(ui, rect(555., 15., 56., 34.), "Kick", *kick, MINT)
-        .on_hover_text("Four-on-the-floor reference kick. Audio only.")
-        .clicked()
-    {
-        *kick = !*kick;
-    }
-    if button(
-        ui,
-        rect(619., 15., 78., 34.),
-        "Monitor",
-        p.monitor.value(),
-        MINT,
-    )
-    .on_hover_text("Turn off internal sound to drive other instruments with MIDI.")
-    .clicked()
-    {
-        set(setter, &p.monitor, !p.monitor.value());
-    }
-    let mut gain = p.level.value();
-    if ui
-        .put(
-            rect(705., 15., 92., 34.),
-            DragValue::new(&mut gain)
-                .prefix("Out  ")
-                .range(-48.0..=6.)
-                .speed(0.2)
-                .fixed_decimals(1)
-                .suffix(" dB"),
-        )
-        .on_hover_text("Master volume of the built-in sounds. MIDI velocity stays the same.")
-        .changed()
-    {
-        set(setter, &p.level, gain);
-    }
-    #[cfg(windows)]
-    size_menu(ui, p);
-    let export = primary(ui, rect(946., 14., 158., 36.), "     Export MIDI")
-        .on_hover_text("Save all generated tracks as a four-bar multitrack MIDI file.")
-        .clicked();
-    let pen = Stroke::new(1.6f32, BASE);
-    ui.painter().vline(968., 24.0..=34., pen);
-    ui.painter().add(Shape::line(
-        vec![pos2(963., 30.), pos2(968., 35.), pos2(973., 30.)],
-        pen,
-    ));
-    ui.painter().hline(961.0..=975., 39., pen);
-    export
-}
-
-#[cfg(windows)]
-fn size_menu(ui: &mut Ui, p: &Parameters) {
-    let view = &p.view;
-    let mut choice = view.choice();
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect(805., 15., 64., 34.))
-            .id_salt("size"),
-    );
-    child.spacing_mut().interact_size.y = 34.;
-    ComboBox::from_id_salt("size")
-        .width(64.)
-        .selected_text(format!("{}%", view.percent()))
-        .show_ui(&mut child, |ui| {
-            ui.selectable_value(&mut choice, 0, "Auto")
-                .on_hover_text("Pick a comfortable size for this screen.");
-            let cap = view.cap.load(Relaxed);
-            for size in windows_ui::SIZES.into_iter().filter(|s| *s <= cap) {
-                ui.selectable_value(&mut choice, size, format!("{size}%"))
-                    .on_hover_text("Redraw text and shapes sharply at this size.");
-            }
-        })
-        .response
-        .on_hover_text("Interface size. Larger sizes stay sharp and apply to every project.");
-    if choice != view.choice() {
-        if let Err(e) = view.choose(choice) {
-            let mut w = p.store.0.lock();
-            w.error = true;
-            w.status = format!("Size applied, but it could not be saved: {e}");
-        }
-    }
-}
-
-fn combo(ui: &mut Ui, bounds: Rect, id: &str, value: &mut usize, labels: &[&str]) {
-    let mut child = ui.new_child(UiBuilder::new().max_rect(bounds).id_salt(id));
-    child.spacing_mut().interact_size.y = bounds.height();
-    ComboBox::from_id_salt(id)
-        .width(bounds.width())
-        .height(360.)
-        .truncate()
-        .selected_text(labels[*value])
-        .show_ui(&mut child, |ui| {
-            for (i, name) in labels.iter().enumerate() {
-                if id == "key" {
-                    ui.selectable_value(value, i, *name)
-                        .on_hover_text(format!("Use {name} as the tonal center."));
-                } else {
-                    ui.selectable_value(value, i, *name)
-                        .on_hover_text(format!("Semitones above the root: {:?}", SCALES[i].1));
-                }
-            }
-        })
-        .response
-        .on_hover_text(if id == "key" {
-            "Choose the root note for the next generation."
-        } else {
-            "Limit the next generation to notes in this scale."
-        });
-}
-
-fn slider(ui: &mut Ui, y: f32, name: &str, value: &mut u8, tip: &str) {
-    label(ui, 33., y, 13., SUB, name);
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect(131., y - 11., 144., 22.))
-            .id_salt(name),
-    );
-    child.spacing_mut().slider_width = 144.;
-    child.visuals_mut().widgets.inactive.fg_stroke.color = MINT;
-    child.visuals_mut().selection.bg_fill = rgb(39, 164, 129);
-    child
-        .add(
-            Slider::new(value, 1..=10)
-                .show_value(false)
-                .trailing_fill(true),
-        )
-        .on_hover_text(tip);
-    ui.put(
-        rect(282., y - 11., 30., 22.),
-        DragValue::new(value).range(1..=10),
-    )
-    .on_hover_text(tip);
-}
-
-fn settings(ui: &mut Ui, s: &mut Settings) {
-    panel(ui, rect(16., 78., 313., 610.));
-    label(ui, 33., 104., 18., INK, "Pattern setup");
-    label(ui, 226., 104., 12., SUB, "4 bars  /  4/4");
-    label(ui, 33., 136., 12., SUB, "Root key");
-    label(ui, 122., 136., 12., SUB, "Scale");
-    combo(ui, rect(33., 149., 78., 29.), "key", &mut s.key, &KEYS);
-    combo(
-        ui,
-        rect(122., 149., 190., 29.),
-        "scale",
-        &mut s.scale,
-        &SCALES.map(|(n, _)| n),
-    );
-    label(ui, 33., 202., 13., SUB, "Tempo");
-    let mut bpm = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect(131., 191., 100., 22.))
-            .id_salt("bpm"),
-    );
-    bpm.spacing_mut().slider_width = 94.;
-    bpm.visuals_mut().widgets.inactive.fg_stroke.color = MINT;
-    bpm.visuals_mut().selection.bg_fill = rgb(39, 164, 129);
-    bpm.add(
-        Slider::new(&mut s.bpm, 80..=200)
-            .show_value(false)
-            .trailing_fill(true),
-    )
-    .on_hover_text("Set the tempo for generation, preview and MIDI export.");
-    ui.put(
-        rect(234., 190., 78., 24.),
-        DragValue::new(&mut s.bpm).range(80..=200).suffix(" BPM"),
-    )
-    .on_hover_text("Tempo for generation, free preview and export");
-    slider(
-        ui,
-        236.,
-        "Complexity",
-        &mut s.complexity,
-        "From simple repeating motifs to intricate counterpoint",
-    );
-    slider(
-        ui,
-        270.,
-        "Density",
-        &mut s.density,
-        "Space between notes, from sparse phrases to nearly continuous sixteenths",
-    );
-    slider(
-        ui,
-        304.,
-        "Variation",
-        &mut s.variation,
-        "Rhythmic variation, syncopation and offbeat accents",
-    );
-    label(ui, 33., 339., 13., SUB, "Octaves");
-    ui.put(
-        rect(131., 326., 72., 26.),
-        DragValue::new(&mut s.low).range(1..=7).prefix("Low  "),
-    )
-    .on_hover_text("Lowest octave for the next generation.");
-    s.high = s.high.max(s.low);
-    ui.put(
-        rect(217., 326., 95., 26.),
-        DragValue::new(&mut s.high)
-            .range(s.low..=8)
-            .prefix("High  "),
-    )
-    .on_hover_text("Highest octave for the next generation.");
-    line(ui, 33., 366., 279.);
-    label(ui, 33., 389., 16., INK, "Artist blend");
-    ui.interact(rect(33.,376.,145.,26.),Id::new("blend_help"),Sense::hover())
-        .on_hover_text("Primary sets the key, scale and melody. A B2B partner contributes rhythm and acid phrasing. The two presets share a tempo and track selection.");
-    let mut pair = s.artists;
-    if button(ui, rect(198., 377., 55., 24.), "Swap", false, MINT)
-        .on_hover_text("Swap melodic and rhythmic roles")
-        .clicked()
-        && pair[1].is_some()
-    {
-        pair.swap(0, 1);
-    }
-    if button(ui, rect(259., 377., 53., 24.), "Clear", false, MINT)
-        .on_hover_text("Remove both artist presets. A direction you typed stays.")
-        .clicked()
-    {
-        pair = [None; 2];
-    }
-    for j in 0..2 {
-        let y = 411. + j as f32 * 35.;
-        let name = if j == 0 { "Primary" } else { "B2B" };
-        label(ui, 33., y + 13., 13., SUB, name);
-        let title = pair[j]
-            .map(|i| ARTISTS[i].name.as_str())
-            .unwrap_or(if j == 0 {
-                "Choose artist"
-            } else {
-                "Add partner"
-            });
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .max_rect(rect(101., y, 211., 28.))
-                .id_salt(name),
-        );
-        child.spacing_mut().interact_size.y = 27.;
-        let response = ComboBox::from_id_salt(name)
-            .width(211.)
-            .height(360.)
-            .truncate()
-            .selected_text(title)
-            .show_ui(&mut child, |ui| {
-                if ui
-                    .selectable_label(pair[j].is_none(), "None")
-                    .on_hover_text("Remove this artist from the blend.")
-                    .clicked()
-                {
-                    pair[j] = None;
-                }
-                for (i, a) in ARTISTS.iter().enumerate() {
-                    if pair[1 - j] == Some(i) {
-                        continue;
-                    }
-                    if ui
-                        .selectable_label(pair[j] == Some(i), &a.name)
-                        .on_hover_text(format!("{}\n{}", a.era, a.style_description))
-                        .clicked()
-                    {
-                        pair[j] = Some(i);
-                    }
-                }
-            })
-            .response;
-        if let Some(i) = pair[j] {
-            response.on_hover_text(&ARTISTS[i].style_description);
-        } else {
-            response.on_hover_text(if j == 0 {
-                "Choose a preset for the key, scale and melodic style."
-            } else {
-                "Add a second preset to blend rhythm and acid phrasing."
-            });
-        }
-    }
-    if pair != s.artists {
-        s.apply_artists(pair);
-    }
-    line(ui, 33., 486., 279.);
-    label(ui, 33., 508., 16., INK, "Generate tracks");
-    let all = s.selected.iter().all(|x| *x);
-    if button(
-        ui,
-        rect(233., 496., 79., 24.),
-        if all { "Lead only" } else { "Select all" },
-        false,
-        MINT,
-    )
-    .on_hover_text(if all {
-        "Keep only the lead selected for generation."
-    } else {
-        "Select all 11 parts for the next generation."
-    })
-    .clicked()
-    {
-        s.selected = [!all; N];
-        s.selected[0] = true;
-    }
-    for i in 0..N {
-        let bounds = rect(
-            33. + (i % 3) as f32 * 95.,
-            532. + (i / 3) as f32 * 36.,
-            89.,
-            29.,
-        );
-        let role = [
-            "melodic hook",
-            "rolling low bass",
-            "kick and bass sequence",
-            "arpeggiated bass",
-            "cascading arpeggio",
-            "resonant acid line",
-            "sustained chords",
-            "synth counterpoint",
-            "repeating modular pattern",
-            "laser effects and risers",
-            "sustained root and fifth",
-        ][i];
-        if button(ui, bounds, TRACKS[i], s.selected[i], COLORS[i])
-            .on_hover_text(format!(
-                "Toggle the {role} for the next generation. Keep at least one part."
-            ))
-            .clicked()
-            && (!s.selected[i] || s.selected.iter().filter(|x| **x).count() > 1)
-        {
-            s.selected[i] = !s.selected[i];
-        }
-    }
-    label(
-        ui,
-        239.,
-        654.,
-        12.,
-        SUB,
-        format!("{} of 11", s.selected.iter().filter(|x| **x).count()),
-    );
-}
-
-fn arrangement(ui: &mut Ui, p: &Parameters, project: &mut Project) -> Option<usize> {
-    let mut drag = None;
-    panel(ui, rect(343., 78., 761., 460.));
-    let song = &project.song;
-    label(ui, 360., 104., 18., INK, "Arrangement");
-    label(ui, 490., 105., 14., MINT, song.title());
-    let count = song.tracks.iter().filter(|t| !t.is_empty()).count();
-    label(
-        ui,
-        713.,
-        105.,
-        13.,
-        SUB,
-        format!("{count} tracks   /   {} notes", song.count()),
-    );
-    let host = p.host_bpm.load(Relaxed);
-    if host > 0. {
-        label(ui, 882., 105., 13., MINT, format!("{host:.1} BPM"));
-    }
-    if button(ui, rect(990., 92., 96., 26.), "Reset mix", false, MINT)
-        .on_hover_text("Restore track levels and clear all mutes and solos.")
-        .clicked()
-    {
-        project.mix = Default::default();
-    }
-    line(ui, 360., 128., 726.);
-    let left = 609.;
-    let right = 1088.;
-    let step_w = (right - left) / 64.;
-    label(ui, 361., 144., 11., SUB, "TRACK");
-    label(ui, 489., 144., 11., SUB, "LEVEL  dB");
-    label(ui, 558., 144., 11., SUB, "MIDI");
-    for bar in 0..4 {
-        let x = left + bar as f32 * step_w * 16.;
-        label(ui, x + 5., 144., 12., SUB, format!("BAR  0{}", bar + 1));
-    }
-    let playhead = p.step.load(Relaxed);
-    let top = 159.;
-    let h = 33.;
-    let bottom = top + h * N as f32;
-    ui.painter()
-        .rect_filled(rect(left, top, right - left, bottom - top), 4, BASE);
-    for n in 0..64 {
-        let x = left + n as f32 * step_w;
-        if n % 8 == 0 {
-            ui.painter()
-                .rect_filled(rect(x, top, step_w * 4., bottom - top), 0, rgb(15, 21, 27));
-        }
-        let color = if n % 16 == 0 {
-            rgb(62, 80, 89)
-        } else if n % 4 == 0 {
-            rgb(40, 51, 59)
-        } else {
-            rgb(23, 31, 39)
-        };
-        ui.painter().vline(x, top..=bottom, (1., color));
-    }
-    for i in 0..N {
-        let notes = &song.tracks[i];
-        let y = top + i as f32 * h;
-        let cy = y + h / 2.;
-        let active = !notes.is_empty();
-        let heard = project.heard(i);
-        let col = if !active {
-            rgb(73, 87, 99)
-        } else if heard {
-            COLORS[i]
-        } else {
-            COLORS[i].gamma_multiply(0.42)
-        };
-        ui.painter().hline(360.0..=1088., y, (1., rgb(35, 44, 52)));
-        ui.painter()
-            .rect_filled(rect(360., cy - 7., 3., 14.), 1, col);
-        label(ui, 370., cy, 13., if active { INK } else { SUB }, TRACKS[i]);
-        if active
-            && ui
-                .interact(
-                    rect(359., y, 75., h),
-                    Id::new(("lane", i)),
-                    Sense::click_and_drag(),
-                )
-                .on_hover_cursor(CursorIcon::Grab)
-                .on_hover_text(format!(
-                    "Drag {} MIDI into the DAW  •  Channel {}  •  {} notes",
-                    TRACKS[i],
-                    channel(i as u8) + 1,
-                    notes.len()
-                ))
-                .drag_started_by(PointerButton::Primary)
-        {
-            drag = Some(i);
-        }
-        if !active {
-            label(ui, 459., cy, 12., SUB, "—");
-            continue;
-        }
-        let handle = rect(546., cy - 11., 55., 22.);
-        let response = ui
-            .put(
-                handle,
-                Button::new(RichText::new("    Drag").size(12.).color(MINT))
-                    .sense(Sense::click_and_drag())
-                    .fill(FIELD)
-                    .stroke((1., LINE))
-                    .corner_radius(4),
-            )
-            .on_hover_cursor(CursorIcon::Grab)
-            .on_hover_text(format!(
-                "Drag only {} into your DAW as a MIDI file. Channel {}.",
-                TRACKS[i],
-                channel(i as u8) + 1
-            ));
-        for dx in [7., 11.] {
-            for dy in [-4., 0., 4.] {
-                ui.painter()
-                    .circle_filled(pos2(handle.left() + dx, cy + dy), 1., MINT);
-            }
-        }
-        if response.drag_started_by(PointerButton::Primary) {
-            drag = Some(i);
-        }
-        let m = &mut project.mix[i];
-        if button(
-            ui,
-            rect(437., cy - 10.5, 22., 21.),
-            "M",
-            m.mute,
-            rgb(255, 124, 123),
-        )
-        .on_hover_text("Silence this lane in playback and live MIDI. Export still includes it.")
-        .clicked()
-        {
-            m.mute = !m.mute;
-        }
-        if button(ui, rect(462., cy - 10.5, 22., 21.), "S", m.solo, ORANGE)
-            .on_hover_text("Play only soloed lanes. You can solo several together.")
-            .clicked()
-        {
-            m.solo = !m.solo;
-        }
-        ui.put(
-            rect(490., cy - 10.5, 49., 21.),
-            DragValue::new(&mut m.db).range(-36..=6).speed(0.25),
-        )
-        .on_hover_text("Drag to set preview level in dB");
-        let low = notes.iter().map(|n| n.pitch).min().unwrap();
-        let high = notes.iter().map(|n| n.pitch).max().unwrap();
-        let range = (high - low).max(7) as f32;
-        for n in notes {
-            let x = left + n.start as f32 * 0.5 * step_w;
-            let mid = cy - (n.pitch as f32 - (low as f32 + high as f32) * 0.5) / range * (h - 11.);
-            let bar = rect(
-                x + 0.65,
-                mid - 2.3,
-                (n.len as f32 * 0.5 * step_w - 1.2).max(2.),
-                4.6,
-            );
-            let response = ui
-                .interact(
-                    bar.expand2(vec2(0., 1.5)),
-                    Id::new(("note", i, n.start, n.pitch)),
-                    Sense::click(),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand);
-            let color = if response.hovered() {
-                INK
-            } else {
-                col.gamma_multiply(0.48 + 0.52 * n.vel as f32 / 127.)
-            };
-            ui.painter().rect_filled(bar, 1, color);
-            if response.clicked() {
-                p.audition(i, *n);
-            }
-            if response.hovered() {
-                response.on_hover_text(format!(
-                    "{}   •   Step {}{}   •   {} × 1/32   •   Velocity {}\nClick to audition",
-                    pitch_name(n.pitch),
-                    n.start / 2 + 1,
-                    if n.start % 2 == 1 { "½" } else { "" },
-                    n.len,
-                    n.vel
-                ));
-            }
-        }
-    }
-    if playhead >= 0. {
-        let x = left + step_w * playhead;
-        ui.painter().vline(x, top..=bottom, (1.6, INK));
-        ui.painter().add(Shape::convex_polygon(
-            vec![
-                pos2(x - 4., top - 3.),
-                pos2(x + 4., top - 3.),
-                pos2(x, top + 3.),
-            ],
-            INK,
-            Stroke::NONE,
-        ));
-    }
-    drag
-}
-
 #[derive(Default)]
 pub struct Panel {
+    skin: Skin,
+    /// The track in Graphite's piano roll.
+    lane: usize,
     keys: [String; 3],
-    /// Off in tests, so they never touch the user's stored keys.
+    /// Off in tests, so they never touch the user's stored keys and choices.
     vault: bool,
     vault_error: bool,
     setup: Option<Provider>,
     key_error: bool,
-    about: bool,
+    settings: bool,
+    page: usize,
     checks: [Option<Arc<Mutex<Option<ai::Models>>>>; 3],
     check_task: Option<ai::Task>,
     filter: String,
@@ -764,16 +346,19 @@ fn valid_key(key: &str) -> bool {
 }
 
 impl Panel {
-    pub fn load_keys(&mut self) {
-        #[cfg(windows)]
-        {
+    /// Runs each time the window opens, so a skin chosen in another window shows here too.
+    pub fn open(&mut self, ctx: &Context) {
+        if !cfg!(test) {
             self.vault = true;
+            self.skin = Skin::load();
+            #[cfg(windows)]
             for p in Provider::ALL {
                 if let Some(key) = windows_ui::load_key(p) {
                     self.keys[p as usize] = key;
                 }
             }
         }
+        configure(ctx, self.skin);
     }
 
     fn key(&self, p: Provider) -> String {
@@ -786,11 +371,12 @@ impl Panel {
     }
 
     fn setup(&mut self, ctx: &Context, s: &mut Settings, mut p: Provider) {
+        let c=self.skin.palette();
         let modal=Modal::new(Id::new("credentials"))
             .frame(Frame::window(&ctx.style()).inner_margin(20))
             .show(ctx, |ui| {
                 ui.set_width(466.);
-                ui.visuals_mut().widgets.inactive.bg_stroke=Stroke::new(1.0f32,LINE);
+                ui.visuals_mut().widgets.inactive.bg_stroke=Stroke::new(1.0f32,c.line);
                 ui.heading("API settings");
                 ui.add_space(6.);
                 ui.horizontal(|ui|{
@@ -820,7 +406,7 @@ impl Panel {
                 let key=&mut self.keys[i];
                 let mut edited=false;
                 ui.horizontal(|ui|{
-                    let input=TextEdit::singleline(key).id(Id::new(("secret",i))).password(true).char_limit(1024).vertical_align(Align::Center).hint_text(RichText::new(prompt).color(SUB));
+                    let input=TextEdit::singleline(key).id(Id::new(("secret",i))).password(true).char_limit(1024).vertical_align(Align::Center).hint_text(RichText::new(prompt).color(c.sub));
                     edited=ui.add_sized([332.,30.],input).on_hover_text("Click here, then type or press Ctrl+V. Kept in Windows Credential Manager, never in your projects.").changed();
                     #[cfg(windows)]
                     if ui.button("Paste").on_hover_text("Put the key from the clipboard here.").clicked(){
@@ -840,8 +426,8 @@ impl Panel {
                     #[cfg(windows)]
                     if self.vault{self.vault_error=windows_ui::save_key(p,key.trim()).is_err();}
                 }
-                if self.vault_error{ui.colored_label(ORANGE,"Windows could not store this key. It works until you close the plugin.");}
-                if self.key_error{ui.colored_label(ORANGE,"Enter a single API key without spaces.");}
+                if self.vault_error{ui.colored_label(c.warn,"Windows could not store this key. It works until you close the plugin.");}
+                if self.key_error{ui.colored_label(c.warn,"Enter a single API key without spaces.");}
                 let key=self.key(p);
                 let key=key.trim();
                 let valid=valid_key(key);
@@ -857,11 +443,11 @@ impl Panel {
                         self.filter.clear();
                     }
                     if pending{ui.spinner();ui.label("Checking access…");}
-                    if !valid{ui.weak(format!("Or set {}",p.env()));}
+                    if !valid{ui.colored_label(c.sub, format!("Or set {}",p.env()));}
                 });
                 let reply=self.checks[i].as_ref().map(|slot|slot.lock());
                 let result=reply.as_deref().and_then(Option::as_ref);
-                if let Some(Err(err))=result{ui.colored_label(ORANGE,err);}
+                if let Some(Err(err))=result{ui.colored_label(c.warn,err);}
                 ui.add_space(8.);
                 ui.label("Selected model ID");
                 let id=&mut s.models[i];
@@ -879,14 +465,14 @@ impl Panel {
                 }
                 if let Some(Ok(ids))=result{
                     ui.add_space(6.);
-                    ui.colored_label(MINT,format!("Key works   •   {} models available",ids.len()));
-                    ui.add_sized([466.,26.],TextEdit::singleline(&mut self.filter).vertical_align(Align::Center).hint_text(RichText::new("Search models…").color(SUB)).id_salt(("search",i)))
+                    ui.colored_label(c.note,format!("Key works   •   {} models available",ids.len()));
+                    ui.add_sized([466.,26.],TextEdit::singleline(&mut self.filter).vertical_align(Align::Center).hint_text(RichText::new("Search models…").color(c.sub)).id_salt(("search",i)))
                         .on_hover_text("Filter the list by model ID.");
                     let term=self.filter.trim().to_ascii_lowercase();
-                    Frame::new().fill(BASE).inner_margin(5).show(ui,|ui|{
+                    Frame::new().fill(c.base).inner_margin(5).show(ui,|ui|{
                         ui.set_width(456.);
                         let matches:Vec<_>=ids.iter().filter(|name|term.is_empty() || name.to_ascii_lowercase().contains(&term)).collect();
-                        if matches.is_empty(){ui.weak("No matching models. You can still enter an ID above.");}
+                        if matches.is_empty(){ui.colored_label(c.sub, "No matching models. You can still enter an ID above.");}
                         ScrollArea::vertical().id_salt((i,&term)).max_height(108.).auto_shrink([false,false]).show_rows(ui,22.,matches.len(),|ui,range|{
                             for name in &matches[range]{
                                 if ui.add_sized([ui.available_width(),22.],Button::new(name.as_str()).selected(id==*name).truncate())
@@ -894,12 +480,12 @@ impl Panel {
                             }
                         });
                     });
-                    ui.weak("Choose a text model. Listing access does not verify generation access or quota.");
+                    ui.colored_label(c.sub, "Choose a text model. Listing access does not verify generation access or quota.");
                 }
                 ui.add_space(6.);
-                ui.weak("Keys are stored for your Windows account and never saved in projects. Generate sends your prompt and settings to each active provider. Each may charge for its request.");
+                ui.colored_label(c.sub, "Keys are stored for your Windows account and never saved in projects. Generate sends your prompt and settings to each active provider. Each may charge for its request.");
                 ui.add_space(8.);
-                if ui.add_sized([466.,31.],Button::new(RichText::new("Done").color(BASE)).fill(MINT))
+                if ui.add_sized([466.,31.],Button::new(RichText::new("Done").color(c.on_accent)).fill(c.accent))
                     .on_hover_text("Close settings and keep your selections.").clicked(){self.setup=None;}
             });
         if modal.should_close() {
@@ -907,321 +493,605 @@ impl Panel {
         }
     }
 
-    fn show_about(&mut self, ctx: &Context) {
-        let modal=Modal::new(Id::new("about")).frame(Frame::window(&ctx.style()).inner_margin(24)).show(ctx,|ui|{
-            ui.set_width(425.);
-            ui.heading("Goa-Gen AI MIDI");
-            ui.colored_label(MINT,format!("Version {}   /   Goa trance sequencer",GoaGen::VERSION));
-            ui.add_space(10.);
-            for (heading,tip) in [
-                ("Start a groove","Try G Phrygian Dominant at 145 BPM with SeqBass and 303/ACID. Enable Kick to hear the space between bass hits."),
-                ("Audition a phrase","Use Preview while the DAW is stopped. Click a note to hear it, or solo a lane with S."),
-                ("Add an API key","Open API settings, click the key field and type or paste. Check key & list models shows whether it works and which models you can pick."),
-                ("Combine providers","Switch on several providers and they compose at the same time, sharing the tracks. If one fails, you keep what the others wrote."),
-                ("Blend artists","Primary guides melody. B2B guides rhythm and acid. Artist loops start from style notes only, and the plugin then varies the melody to keep it original."),
-                ("Bring MIDI into your DAW","Use Drag beside a track for just that sound, or Drag MIDI at the top for the full loop. Turn Monitor off when routing to an external synth."),
-                ("Make it bigger","Pick an interface size next to Out. Everything is redrawn sharply, and the size is remembered.")
-            ]{
-                ui.add_space(6.);ui.strong(heading);ui.label(tip);
-            }
-            ui.add_space(14.);
-            if ui.add_sized([425.,32.],Button::new(RichText::new("Close").color(BASE)).fill(MINT)).on_hover_text("Return to the arrangement.").clicked(){self.about=false;}
-        });
-        if modal.should_close() {
-            self.about = false;
-        }
-    }
-
-    fn generator(&mut self, ui: &mut Ui, w: &mut Workspace) -> Option<Job> {
-        panel(ui, rect(343., 550., 761., 138.));
-        let s = &mut w.project.settings;
-        for (j, provider) in Provider::ALL.into_iter().enumerate() {
-            if button(
-                ui,
-                rect(360. + j as f32 * 87., 562., 81., 26.),
-                provider.name(),
-                s.providers().any(|p| p == provider),
-                MINT,
-            )
-            .on_hover_text("Toggle providers. Select multiple to compose together.")
-            .clicked()
-            {
-                s.toggle(provider);
-            }
-        }
-        let p = s.provider;
-        let model = if s.partners.is_empty() {
-            if p == Provider::Codex && s.models[1] == p.model() {
-                "GPT-6.3 Astra".into()
-            } else {
-                s.models[p as usize].chars().take(34).collect::<String>()
-            }
-        } else {
-            format!(
-                "{} providers  •  Parallel generation",
-                s.providers().count()
-            )
-        };
-        label(ui, 637., 575., 13., SUB, model);
-        ui.interact(
-            rect(635., 562., 335., 26.),
-            Id::new("model_help"),
-            Sense::hover(),
-        )
-        .on_hover_ui(|ui| {
-            for provider in s.providers() {
-                ui.label(format!(
-                    "{}  •  {}",
-                    provider.name(),
-                    s.models[provider as usize]
-                ));
-            }
-            ui.weak("Change models in API settings.");
-        });
-        if button(ui, rect(976., 562., 111., 26.), "API settings", false, MINT)
-            .on_hover_text("Check keys, browse available models and select one per provider.")
-            .clicked()
-        {
-            self.setup = Some(p);
-            self.filter.clear();
-            self.key_error = false;
-        }
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .max_rect(rect(360., 598., 553., 53.))
-                .id_salt("prompt"),
-        );
-        Frame::new()
-            .fill(BASE)
-            .corner_radius(5)
-            .inner_margin(7)
-            .stroke((1.,LINE))
-            .show(&mut child,|ui|{
-                ui.set_width(537.);
-                ScrollArea::vertical()
-                    .min_scrolled_height(37.)
-                    .max_height(37.)
-                    .auto_shrink([false,false])
-                    .show(ui,|ui|{
-                        let hint=RichText::new("Describe your Goa loop, e.g. spiralling acid, octave answers, rolling bass…").color(SUB);
-                        ui.add(TextEdit::multiline(&mut s.prompt)
-                            .desired_width(f32::INFINITY)
-                            .desired_rows(2)
-                            .frame(false)
-                            .char_limit(1200)
-                            .hint_text(hint)).on_hover_text("Describe an original musical direction. Every selected provider receives this text.");
-                    });
-            });
-        if let Some(provider) = self.setup {
-            self.setup(ui.ctx(), s, provider);
-        }
-        if w.busy {
-            ui.put(rect(934., 612., 25., 25.), Spinner::new().color(MINT));
-            label(ui, 971., 625., 15., MINT, "Generating…");
-        } else if primary(ui, rect(926., 598., 161., 53.), "Generate MIDI")
-            .on_hover_text(
-                "Request a new four-bar loop from the selected providers. API charges may apply.",
-            )
-            .clicked()
-        {
-            let mut requests = Vec::new();
-            for provider in s.providers() {
-                let key = self.key(provider).trim().to_owned();
-                if !valid_key(&key) {
-                    self.setup = Some(provider);
-                    self.key_error = false;
-                    w.error = true;
-                    w.status =
-                        format!("Enter a {} key or set {}.", provider.name(), provider.env());
-                    return None;
-                }
-                requests.push((provider, key));
-            }
-            w.busy = true;
-            w.error = false;
-            w.status = format!(
-                "Waiting for {}  •  Current pattern stays playable",
-                s.providers()
-                    .map(Provider::name)
-                    .collect::<Vec<_>>()
-                    .join(" + ")
-            );
-            return Some(Job {
-                id: w.version,
-                settings: s.clone(),
-                requests,
-            });
-        }
-        let color = if w.error { ORANGE } else { MINT };
-        ui.painter().circle_filled(pos2(364., 669.), 3., color);
-        let text = RichText::new(&w.status)
-            .size(12.5)
-            .color(if w.error { ORANGE } else { SUB });
-        ui.new_child(
-            UiBuilder::new()
-                .max_rect(rect(375., 658., 712., 22.))
-                .layout(Layout::left_to_right(Align::Center)),
-        )
-        .add(Label::new(text).truncate())
-        .on_hover_text(&w.status);
-        None
-    }
-
-    pub fn draw(
-        &mut self,
-        ctx: &Context,
-        setter: &ParamSetter,
-        params: &Arc<Parameters>,
-    ) {
-        CentralPanel::default()
-            .frame(Frame::new().fill(BASE))
+    fn show_settings(&mut self, ctx: &Context, w: &mut Workspace) {
+        let c = self.skin.palette();
+        let mut pick = self.skin;
+        let modal = Modal::new(Id::new("settings"))
+            .frame(Frame::window(&ctx.style()).inner_margin(24))
             .show(ctx, |ui| {
-                let mut kick = params.store.0.lock().project.kick;
-                let export = header(ui, params, setter, &mut kick);
-                let mut w = params.store.0.lock();
-                let busy=w.busy;
-                let project = &mut w.project;
-                let before = (project.mix, project.kick, project.settings.bpm);
-                project.kick = kick;
-                ui.add_enabled_ui(!busy, |ui| settings(ui, &mut project.settings));
-                let lane=arrangement(ui, params, project);
-                #[cfg(windows)]
-                let drag_all=ui.put(rect(251.,15.,84.,34.),Button::new(RichText::new("Drag MIDI").color(MINT))
-                    .fill(FIELD).stroke((1.,MINT)).corner_radius(5).sense(Sense::click_and_drag()))
-                    .on_hover_cursor(CursorIcon::Grab)
-                    .on_hover_text("Drag the complete arrangement into FL Studio. Use the Drag button beside a track for just that part.")
-                    .drag_started_by(PointerButton::Primary);
-                if before != (project.mix, project.kick, project.settings.bpm) {
-                    w.publish();
-                }
-                #[cfg(windows)]
-                if drag_all || lane.is_some(){
-                    let project=&w.project;
-                    let result=midi::drag_file(&project.song,project.settings.bpm,lane)
-                        .map_err(|_|"Could not write the temporary MIDI file.")
-                        .and_then(|file|{
-                            windows_ui::queue(file,params.clone())
-                        });
-                    if let Err(e)=result{w.status=e.into();w.error=true;}
-                }
-                let task = ui.add_enabled_ui(!busy,|ui|self.generator(ui,&mut w)).inner;
-                let save = (export && !w.exporting).then(|| {
-                    w.exporting = true;
-                    (w.project.song.clone(), w.project.settings.bpm)
+                ui.set_width(576.);
+                ui.heading("Settings");
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    for (i, (name, tip)) in [
+                        ("Skins", "Choose how the plugin looks."),
+                        ("Tips", "Short hints for making and moving loops."),
+                        ("About", "See which version is installed."),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let tab = Button::new(name).selected(self.page == i);
+                        if ui.add_sized([96., 26.], tab).on_hover_text(tip).clicked() {
+                            self.page = i;
+                        }
+                    }
                 });
-                drop(w);
-                if let Some((song,bpm))=save {background(params,move |p|export_midi(p,song,bpm));}
-                let generate = task.map(|job| ai::Task::Generate(Box::new(job)));
-                for task in generate.into_iter().chain(self.check_task.take()) {
-                    background(params, move |p| run(p, task));
-                }
-                if button(ui,rect(877.,15.,61.,34.),"About",false,MINT).on_hover_text("View the installed version and production tips.").clicked(){self.about=true;}
-                if self.about{self.show_about(ctx);
+                ui.add_space(12.);
+                // One height for every page, so the window keeps still.
+                ui.allocate_ui_with_layout(
+                    vec2(576., 428.),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_min_height(428.);
+                        match self.page {
+                            0 => skins(ui, c, &mut pick, &w.project.song),
+                            1 => tips(ui),
+                            _ => about(ui, c),
+                        }
+                    },
+                );
+                ui.add_space(8.);
+                let close = Button::new(RichText::new("Close").color(c.on_accent)).fill(c.accent);
+                if ui
+                    .add_sized([576., 32.], close)
+                    .on_hover_text("Return to the arrangement.")
+                    .clicked()
+                {
+                    self.settings = false;
                 }
             });
-        #[cfg(windows)]
-        params.view.typing.store(ctx.wants_keyboard_input(), Relaxed);
+        if modal.should_close() {
+            self.settings = false;
+        }
+        if pick != self.skin {
+            self.skin = pick;
+            configure(ctx, pick);
+            if self.vault {
+                if let Err(e) = remember(Skin::FILE, pick.name()) {
+                    w.error = true;
+                    w.status = format!("Skin applied, but it could not be saved: {e}");
+                }
+            }
+        }
     }
+
+    fn show(&mut self, ctx: &Context, params: &Parameters) -> Ask {
+        let c = self.skin.palette();
+        let (live, setup) = self.skin.layers();
+        let w = &mut *params.store.0.lock();
+        let busy = w.busy;
+        let heard = |p: &Project| (p.mix, p.kick, p.settings.bpm);
+        let before = heard(&w.project);
+        let ask = CentralPanel::default()
+            .frame(Frame::new().fill(c.base))
+            .show(ctx, |ui| {
+                let mut desk = Desk {
+                    p: params,
+                    w,
+                    panel: self,
+                    c,
+                    ask: Ask::default(),
+                };
+                live(ui, &mut desk);
+                ui.add_enabled_ui(!busy, |ui| setup(ui, &mut desk));
+                desk.ask
+            })
+            .inner;
+        if let Some(provider) = self.setup {
+            self.setup(ctx, &mut w.project.settings, provider);
+        }
+        if self.settings {
+            self.show_settings(ctx, w);
+        }
+        if before != heard(&w.project) {
+            w.publish();
+        }
+        ask
+    }
+
+    pub fn draw(&mut self, ctx: &Context, setter: &ParamSetter, params: &Arc<Parameters>) {
+        let ask = self.show(ctx, params);
+        // The host may read the project while a parameter changes, so nothing is locked here.
+        if let Some(on) = ask.sync {
+            set(setter, &params.sync, on);
+        }
+        if let Some(on) = ask.monitor {
+            set(setter, &params.monitor, on);
+        }
+        if let Some(gain) = ask.level {
+            set(setter, &params.level, gain);
+        }
+        #[cfg(windows)]
+        if let Some(lane) = ask.drag {
+            let mut w = params.store.0.lock();
+            let result = midi::drag_file(&w.project.song, w.project.settings.bpm, lane)
+                .map_err(|_| "Could not write the temporary MIDI file.")
+                .and_then(|file| windows_ui::queue(file, params.clone()));
+            if let Err(e) = result {
+                w.status = e.into();
+                w.error = true;
+            }
+        }
+        if ask.export {
+            let mut w = params.store.0.lock();
+            if !w.exporting {
+                w.exporting = true;
+                let (song, bpm) = (w.project.song.clone(), w.project.settings.bpm);
+                drop(w);
+                background(params, move |p| export_midi(p, song, bpm));
+            }
+        }
+        let generate = ask.job.map(|job| ai::Task::Generate(Box::new(job)));
+        for task in generate.into_iter().chain(self.check_task.take()) {
+            background(params, move |p| run(p, task));
+        }
+        #[cfg(windows)]
+        params
+            .view
+            .typing
+            .store(ctx.wants_keyboard_input(), Relaxed);
+    }
+}
+
+fn skins(ui: &mut Ui, c: &Palette, pick: &mut Skin, song: &Song) {
+    ui.spacing_mut().item_spacing = vec2(16., 22.);
+    let size = vec2(180., 160.);
+    for row in Skin::ALL.chunks(3) {
+        ui.horizontal(|ui| {
+            for skin in row {
+                let (r, response) = ui.allocate_exact_size(size, Sense::click());
+                let at = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 704. / 1120.));
+                skin.miniature(&Mini {
+                    p: &ui.painter().with_clip_rect(at),
+                    at,
+                    song,
+                });
+                let used = *pick == *skin;
+                let hot = response.hovered() || response.has_focus();
+                let ring = match (used, hot) {
+                    (true, _) => Stroke::new(2.5f32, c.accent),
+                    (_, true) => Stroke::new(1.5f32, c.sub),
+                    _ => Stroke::new(1.0f32, c.line),
+                };
+                ui.painter()
+                    .rect_stroke(at.expand(1.), 3, ring, StrokeKind::Outside);
+                let y = at.bottom() + 15.;
+                label(ui, r.left(), y, 14., c.ink, skin.name());
+                if used {
+                    let right = pos2(r.right(), y);
+                    let font = FontId::proportional(12.);
+                    write(ui, right, Align2::RIGHT_CENTER, font, c.note, "In use");
+                }
+                let text = Rect::from_min_max(pos2(r.left(), y + 9.), r.max);
+                let font = FontId::proportional(12.);
+                lines(ui, text, font, c.sub, skin.about().into(), 1);
+                if response
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(format!("Use {}.", skin.name()))
+                    .clicked()
+                {
+                    *pick = *skin;
+                }
+            }
+        });
+    }
+    let note = "The skin applies to every project. Windows that are already open change when you reopen them.";
+    ui.colored_label(c.sub, note);
+}
+
+fn tips(ui: &mut Ui) {
+    for (heading, tip) in [
+        ("Start a groove", "Try G Phrygian Dominant at 145 BPM with SeqBass and 303/ACID. Enable Kick to hear the space between bass hits."),
+        ("Audition a phrase", "Use Preview while the DAW is stopped. Click a note to hear it, or solo a lane with S."),
+        ("Add an API key", "Open API settings, click the key field and type or paste. Check key & list models shows whether it works and which models you can pick."),
+        ("Combine providers", "Switch on several providers and they compose at the same time, sharing the tracks. If one fails, you keep what the others wrote."),
+        ("Blend artists", "Primary guides melody. B2B guides rhythm and acid. Artist loops start from style notes only, and the plugin then varies the melody to keep it original."),
+        ("Bring MIDI into your DAW", "Drag the handle of a track for just that sound, or the Drag button at the top for the full loop. Turn Monitor off when routing to an external synth."),
+        ("Make it bigger", "Pick an interface size at the top. Everything is redrawn sharply, and the size is remembered."),
+        ("Set a number", "Drag it, or click it and type. Knobs turn when you drag up or down."),
+    ] {
+        ui.label(RichText::new(heading).font(strong(14.)));
+        ui.label(tip);
+        ui.add_space(4.);
+    }
+}
+
+fn about(ui: &mut Ui, c: &Palette) {
+    ui.heading("Goa-Gen AI MIDI");
+    ui.colored_label(c.note, format!("Version {}", GoaGen::VERSION));
+    ui.add_space(10.);
+    ui.label("A Goa trance sequencer that writes four-bar MIDI loops with Gemini, Codex and Claude, plays them with a built-in synth, and hands each sound to your DAW.");
+    ui.add_space(6.);
+    ui.label("API keys are kept in Windows Credential Manager. They are never saved in projects.");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn drag_controls_target_only_the_populated_lane() {
-        let ctx = Context::default();
-        configure(&ctx);
-        let plugin = GoaGen::default();
-        let mut project = Project::default();
-        for (i, lane) in project.song.tracks.iter_mut().enumerate() {
-            *lane = vec![Note {
-                start: 0,
-                len: 2,
-                pitch: 48 + i as u8,
-                vel: 100,
-            }];
-        }
-        let frame = |project: &mut Project, events| {
-            let mut drag = None;
-            let _ = ctx.run(
-                RawInput {
-                    screen_rect: Some(rect(0., 0., 1120., 704.)),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    CentralPanel::default().show(ctx, |ui| {
-                        drag = arrangement(ui, &plugin.params, project);
-                    });
-                },
-            );
-            drag
-        };
-        for i in 0..=N {
-            let lane = i % N;
-            if i == N {
-                project.song.tracks[lane].clear();
-            }
-            frame(&mut project, vec![]);
-            let pos = pos2(572., 175. + lane as f32 * 33.);
-            let key = |pressed| Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::default(),
-            };
-            frame(&mut project, vec![Event::PointerMoved(pos)]);
-            frame(&mut project, vec![key(true)]);
-            assert_eq!(
-                frame(&mut project, vec![Event::PointerMoved(pos + vec2(24., 0.))]),
-                (i < N).then_some(i)
-            );
-            frame(&mut project, vec![key(false)]);
+
+    fn input(events: Vec<Event>) -> RawInput {
+        RawInput {
+            screen_rect: Some(rect(0., 0., WIDTH as f32, HEIGHT as f32)),
+            events,
+            ..Default::default()
         }
     }
-    #[test]
-    fn about_shows_build_version_and_tips_inside_editor() {
-        let ctx = Context::default();
-        configure(&ctx);
-        let mut panel = Panel {
-            about: true,
-            ..Panel::default()
-        };
-        let mut frame = || {
-            ctx.run(
-                RawInput {
-                    screen_rect: Some(rect(0., 0., 1120., 704.)),
-                    ..Default::default()
-                },
-                |ctx| panel.show_about(ctx),
-            )
-        };
-        for _ in 0..3 {
-            let _ = frame();
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::default(),
         }
-        let out = frame();
-        let text = out
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                epaint::Shape::Text(t) => {
-                    assert!(t.pos.y >= 0. && t.pos.y + t.galley.size().y <= 704.);
-                    Some(t.galley.text())
+    }
+
+    /// The whole window in one skin, with a note in every track.
+    struct Bench {
+        ctx: Context,
+        params: Arc<Parameters>,
+        panel: Panel,
+        controls: Vec<(String, Rect)>,
+        shapes: Vec<epaint::ClippedShape>,
+    }
+    impl Bench {
+        fn new(skin: Skin) -> Self {
+            let ctx = Context::default();
+            configure(&ctx, skin);
+            let params = GoaGen::default().params;
+            for (i, lane) in params.store.0.lock().project.song.tracks.iter_mut().enumerate() {
+                *lane = vec![Note {
+                    start: 120,
+                    len: 2,
+                    pitch: 48 + i as u8,
+                    vel: 100,
+                }];
+            }
+            let panel = Panel {
+                skin,
+                keys: ["fake-gemini", "fake-codex", "fake-claude"].map(String::from),
+                ..Default::default()
+            };
+            params.step.store(20., Relaxed);
+            let mut bench = Self {
+                ctx,
+                params,
+                panel,
+                controls: vec![],
+                shapes: vec![],
+            };
+            bench.settle();
+            bench
+        }
+        fn frame(&mut self, events: Vec<Event>) -> Ask {
+            let ctx = self.ctx.clone();
+            let mut ask = Ask::default();
+            ctx.data_mut(|d| d.remove_temp::<Vec<(String, Rect)>>(Id::NULL));
+            let out = ctx.run(input(events), |ctx| ask = self.panel.show(ctx, &self.params));
+            self.shapes = out.shapes;
+            self.controls = ctx.data(|d| d.get_temp(Id::NULL)).unwrap();
+            ask
+        }
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                self.frame(vec![]);
+            }
+        }
+        fn find(&self, name: &str) -> Rect {
+            let found = self.controls.iter().find(|(n, _)| n == name);
+            found.unwrap_or_else(|| panic!("no {name}")).1
+        }
+        fn click(&mut self, name: &str) -> Ask {
+            self.click_at(self.find(name).center())
+        }
+        /// egui finds the control under the pointer one frame late, behind the last explanation.
+        fn point(&mut self, pos: Pos2) {
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![]);
+        }
+        fn click_at(&mut self, pos: Pos2) -> Ask {
+            self.point(pos);
+            self.frame(vec![button(pos, true)]);
+            let ask = self.frame(vec![button(pos, false)]);
+            self.frame(vec![Event::PointerGone]);
+            ask
+        }
+        /// Presses at the centre of a control and moves away before letting go.
+        fn pull(&mut self, name: &str, by: Vec2) -> Ask {
+            let pos = self.find(name).center();
+            self.point(pos);
+            self.frame(vec![button(pos, true)]);
+            let ask = self.frame(vec![Event::PointerMoved(pos + by)]);
+            self.frame(vec![button(pos + by, false)]);
+            self.frame(vec![Event::PointerGone]);
+            ask
+        }
+        fn set(&mut self, change: impl FnOnce(&mut Settings)) {
+            change(&mut self.params.store.0.lock().project.settings);
+        }
+        fn settings(&self) -> Settings {
+            self.params.store.0.lock().project.settings.clone()
+        }
+        fn texts(&self) -> Vec<(Rect, String)> {
+            let text = |s: &epaint::ClippedShape| match &s.shape {
+                epaint::Shape::Text(t) if !t.galley.text().trim().is_empty() => {
+                    let area = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                    Some((area, t.galley.text().to_owned()))
                 }
                 _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(
-            text.contains(env!("CARGO_PKG_VERSION"))
-                && text.contains("Combine providers")
-                && text.contains("Close")
-        );
+            };
+            self.shapes.iter().filter_map(text).collect()
+        }
     }
+
+    #[test]
+    fn every_skin_offers_every_control_without_overlaps() {
+        let mut wanted: Vec<String> = "Preview,Host sync,Kick,Monitor,Output,Settings,Export MIDI,\
+            Root key,Scale,Tempo,Complexity,Density,Variation,Low octave,High octave,\
+            Swap,Clear,Primary artist,B2B artist,Select all,Reset mix,\
+            Gemini,Codex,Claude,Model,API settings,Prompt,Generate,Status"
+            .split(',')
+            .map(String::from)
+            .collect();
+        if cfg!(windows) {
+            wanted.extend(["Interface size", "Drag MIDI"].map(String::from));
+        }
+        for track in TRACKS {
+            for control in ["Generate", "Mute", "Solo", "Level", "Drag"] {
+                wanted.push(format!("{control} {track}"));
+            }
+        }
+        for skin in Skin::ALL {
+            let bench = Bench::new(skin);
+            for name in &wanted {
+                bench.find(name);
+            }
+            let window = rect(0., 0., WIDTH as f32, HEIGHT as f32);
+            for (i, (name, r)) in bench.controls.iter().enumerate() {
+                assert!(window.contains_rect(*r), "{skin:?}: {name} leaves the window");
+                assert!(r.width() >= 15. && r.height() >= 15., "{skin:?}: {name} is tiny");
+                for (other, o) in &bench.controls[i + 1..] {
+                    // A number may sit on its own knob, and a row of controls on a track.
+                    let nested = name == other || name.starts_with("Track ");
+                    let both = r.intersect(*o);
+                    let apart = both.width() <= 0. || both.height() <= 0.;
+                    assert!(nested || apart, "{skin:?}: {name} covers {other}");
+                }
+            }
+            for (area, text) in bench.texts() {
+                assert!(window.contains_rect(area), "{skin:?}: {text:?} is cut off");
+                assert!(!text.contains("use of"), "{skin:?}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_button_works_in_every_skin() {
+        for skin in Skin::ALL {
+            let mut b = Bench::new(skin);
+            assert_eq!(b.click("Host sync").sync, Some(false));
+            assert_eq!(b.click("Monitor").monitor, Some(false));
+            assert!(b.click("Export MIDI").export);
+            b.click("Preview");
+            assert!(b.params.preview.load(Relaxed));
+            let playing = |b: &Bench| b.texts().iter().any(|(_, t)| t == "Stop");
+            assert!(playing(&b));
+            b.click("Preview");
+            assert!(!playing(&b));
+
+            b.click("Kick");
+            b.click("Mute Arp");
+            b.click("Solo FX");
+            {
+                let project = &b.params.store.0.lock().project;
+                assert!(!project.kick && project.mix[4].mute && project.mix[9].solo);
+            }
+            b.click("Reset mix");
+            assert!(b.params.store.0.lock().project.mix == [Default::default(); N]);
+
+            let was = b.settings().selected;
+            for i in 0..N {
+                b.click(&format!("Generate {}", TRACKS[i]));
+                assert_ne!(b.settings().selected[i], was[i], "{skin:?} {i}");
+            }
+            b.click("Select all");
+            assert_eq!(b.settings().selected, [true; N]);
+            b.click("Select all");
+            assert_eq!(b.settings().selected.iter().filter(|x| **x).count(), 1);
+            b.click("Generate Lead");
+            assert!(b.settings().selected[0], "the last part has to stay");
+
+            b.params
+                .store
+                .0
+                .lock()
+                .project
+                .settings
+                .apply_artists([Some(0), Some(1)]);
+            b.click("Swap");
+            assert_eq!(b.settings().artists, [Some(1), Some(0)]);
+            b.click("Clear");
+            assert_eq!(b.settings().artists, [None; 2]);
+
+            for name in ["Root key", "Scale", "Primary artist", "B2B artist"] {
+                if skin == Skin::Silver && name == "Root key" {
+                    continue; // A knob here.
+                }
+                b.click(name);
+                assert!(b.ctx.memory(|m| m.any_popup_open()), "{skin:?} {name}");
+                b.ctx.memory_mut(|m| m.close_popup());
+                b.settle();
+            }
+            let pos = b.find("Prompt").center();
+            b.click_at(pos);
+            b.frame(vec![Event::Text("fast".into())]);
+            assert_eq!(b.settings().prompt, "fast", "{skin:?}");
+            b.click("API settings");
+            assert!(b.panel.setup.take().is_some());
+            b.settle();
+            b.click("Settings");
+            assert!(b.panel.settings);
+        }
+    }
+
+    #[test]
+    fn every_number_moves_in_every_skin() {
+        for skin in Skin::ALL {
+            let mut b = Bench::new(skin);
+            b.set(|s| (s.bpm, s.complexity, s.density, s.variation) = (120, 5, 5, 5));
+            for dial in [
+                Dial::Tempo,
+                Dial::Complexity,
+                Dial::Density,
+                Dial::Variation,
+                Dial::Low,
+                Dial::High,
+            ] {
+                b.set(|s| (s.low, s.high) = (3, 6));
+                let before = dial.get(&b.settings());
+                let away = if dial == Dial::High { -1. } else { 1. };
+                for _ in 0..2 {
+                    b.pull(dial.name(), vec2(30. * away, 0.));
+                }
+                let after = dial.get(&b.settings());
+                assert!((after - before) * away as f64 > 0., "{skin:?} {}", dial.name());
+            }
+            let s = b.settings();
+            assert!(s.low <= s.high && (80..=200).contains(&s.bpm));
+            assert!(b.pull("Output", vec2(-20., 0.)).level.unwrap() < -3.);
+            for _ in 0..3 {
+                b.pull("Level Pad", vec2(-24., 0.));
+            }
+            assert!(b.params.store.0.lock().project.mix[6].db < -6, "{skin:?}");
+        }
+    }
+
+    #[test]
+    fn drag_controls_target_only_the_populated_lane() {
+        for skin in Skin::ALL {
+            let mut b = Bench::new(skin);
+            let away = vec2(24., 8.);
+            assert_eq!(b.pull("Drag MIDI", away).drag, Some(None));
+            for (i, track) in TRACKS.into_iter().enumerate() {
+                let ask = b.pull(&format!("Drag {track}"), away);
+                assert_eq!(ask.drag, Some(Some(i)), "{skin:?}");
+            }
+            let gone = b.find("Drag Pad").center();
+            b.params.store.0.lock().project.song.tracks[6].clear();
+            b.settle();
+            assert!(b.controls.iter().all(|(n, _)| n != "Drag Pad"));
+            b.point(gone);
+            b.frame(vec![button(gone, true)]);
+            let ask = b.frame(vec![Event::PointerMoved(gone + away)]);
+            assert_eq!(ask.drag, None, "{skin:?}");
+        }
+    }
+
+    #[test]
+    fn providers_dispatch_only_their_own_key_and_rest_while_busy() {
+        for skin in Skin::ALL {
+            let mut b = Bench::new(skin);
+            for name in ["Codex", "Claude", "Gemini"] {
+                b.click(name);
+            }
+            let job = b.click("Generate").job.unwrap();
+            assert_eq!(
+                job.requests,
+                [
+                    (Provider::Codex, "fake-codex".into()),
+                    (Provider::Claude, "fake-claude".into())
+                ]
+            );
+            let project = serde_json::to_string(&b.params.store.0.lock().project).unwrap();
+            assert!(!project.contains("fake-"));
+            let busy = b.texts().into_iter().find(|(_, t)| t == "Generating…");
+            assert!(b.find("Generate").contains_rect(busy.unwrap().0), "{skin:?}");
+            let frozen = b.settings();
+            for name in ["Claude", "Generate Pad", "Tempo", "Select all"] {
+                b.pull(name, vec2(9., 0.));
+                b.click(name);
+            }
+            assert!(b.click("Generate").job.is_none());
+            assert!(b.settings() == frozen, "{skin:?}");
+            b.params.store.0.lock().busy = false;
+            b.settle();
+            b.click("Claude");
+            let job = b.click("Generate").job.unwrap();
+            assert_eq!(job.requests, [(Provider::Codex, "fake-codex".into())]);
+        }
+    }
+
+    #[test]
+    fn settings_switch_skins_and_show_tips_and_version() {
+        let mut b = Bench::new(Skin::Original);
+        b.click("Settings");
+        b.settle();
+        let spot = |b: &Bench, wanted: &str| {
+            let texts = b.texts();
+            let found = texts.iter().rev().find(|(_, t)| t == wanted);
+            found.unwrap_or_else(|| panic!("no {wanted}")).0.center()
+        };
+        for skin in Skin::ALL.into_iter().rev() {
+            let pos = spot(&b, skin.name());
+            b.click_at(pos);
+            b.settle();
+            assert!(b.panel.skin == skin && b.panel.settings);
+            for (page, wanted) in [
+                ("Tips", "Combine providers"),
+                ("About", concat!("Version ", env!("CARGO_PKG_VERSION"))),
+                ("Skins", "In use"),
+            ] {
+                let pos = spot(&b, page);
+                b.click_at(pos);
+                b.settle();
+                spot(&b, wanted);
+                let bottom = spot(&b, "Close").y;
+                for (area, text) in b.texts() {
+                    let inside = area.top() >= 0. && area.bottom() <= HEIGHT as f32;
+                    assert!(inside, "{skin:?}: {text:?} is cut off");
+                }
+                assert!(bottom < 690.);
+            }
+        }
+        let pos = spot(&b, "Close");
+        b.click_at(pos);
+        assert!(!b.panel.settings);
+    }
+
+    #[test]
+    fn a_long_prompt_shrinks_and_scrolls_inside_its_box() {
+        for skin in Skin::ALL {
+            let mut b = Bench::new(skin);
+            b.set(|s| s.prompt = "rolling bass ".repeat(90));
+            b.settle();
+            let field = b.find("Prompt").expand(3.);
+            for s in &b.shapes {
+                if let epaint::Shape::Text(t) = &s.shape {
+                    if t.galley.text().starts_with("rolling") {
+                        let clip = s.clip_rect;
+                        assert!(field.contains_rect(clip), "{skin:?} {field:?} {clip:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_track_opens_in_the_piano_roll() {
+        let mut b = Bench::new(Skin::Graphite);
+        let row = b.find("Track Drone");
+        b.click_at(row.left_center() + vec2(60., 0.));
+        assert_eq!(b.panel.lane, 10);
+        b.params.store.0.lock().project.song.tracks[10].clear();
+        b.settle();
+        let told = |(_, t): &(Rect, String)| t.starts_with("Drone is not in this loop.");
+        assert!(b.texts().iter().any(told));
+    }
+
     #[test]
     fn checking_and_selecting_a_model_is_provider_specific() {
         let ctx = Context::default();
-        configure(&ctx);
+        configure(&ctx, Skin::Original);
         let mut settings = Settings::default();
         let mut panel = Panel {
             setup: Some(Provider::Codex),
@@ -1287,7 +1157,7 @@ mod tests {
     #[test]
     fn key_field_accepts_typing_and_paste() {
         let ctx = Context::default();
-        configure(&ctx);
+        configure(&ctx, Skin::Original);
         let mut s = Settings::default();
         let p = Provider::Codex;
         let mut panel = Panel {
@@ -1325,67 +1195,5 @@ mod tests {
         ]);
         assert_eq!(panel.keys[1], "test-paste");
         assert!(!valid_key("bad key"));
-    }
-    #[test]
-    fn provider_buttons_dispatch_only_the_selected_session_key() {
-        let ctx = Context::default();
-        configure(&ctx);
-        let plugin = GoaGen::default();
-        let mut w = plugin.params.store.0.lock();
-        let mut panel = Panel {
-            keys: [
-                "fake-gemini".into(),
-                "fake-codex".into(),
-                "fake-claude".into(),
-            ],
-            ..Panel::default()
-        };
-        let mut frame = |w: &mut Workspace, click: Option<Pos2>| {
-            let mut input = RawInput {
-                screen_rect: Some(rect(0., 0., WIDTH as f32, HEIGHT as f32)),
-                ..Default::default()
-            };
-            if let Some(pos) = click {
-                input.events.push(Event::PointerMoved(pos));
-                for pressed in [true, false] {
-                    input.events.push(Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::default(),
-                    });
-                }
-            }
-            let mut job = None;
-            let _ = ctx.run(input, |ctx| {
-                CentralPanel::default().show(ctx, |ui| {
-                    job = ui
-                        .add_enabled_ui(!w.busy, |ui| panel.generator(ui, w))
-                        .inner;
-                });
-            });
-            job
-        };
-        frame(&mut w, None);
-        frame(&mut w, Some(pos2(483., 575.)));
-        frame(&mut w, Some(pos2(563., 575.)));
-        frame(&mut w, Some(pos2(385., 575.)));
-        let job = frame(&mut w, Some(pos2(1000., 624.))).unwrap();
-        assert_eq!(
-            job.requests,
-            [
-                (Provider::Codex, "fake-codex".into()),
-                (Provider::Claude, "fake-claude".into())
-            ]
-        );
-        assert!(!serde_json::to_string(&w.project).unwrap().contains("fake-"));
-        let frozen = w.project.settings.clone();
-        frame(&mut w, Some(pos2(563., 575.)));
-        assert!(w.project.settings == frozen);
-        w.busy = false;
-        frame(&mut w, None); // Register the re-enabled controls before the next pointer event.
-        frame(&mut w, Some(pos2(563., 575.)));
-        let job = frame(&mut w, Some(pos2(1000., 624.))).unwrap();
-        assert_eq!(job.requests, [(Provider::Codex, "fake-codex".into())]);
     }
 }
