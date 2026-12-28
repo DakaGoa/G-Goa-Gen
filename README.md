@@ -31,6 +31,12 @@ Needs 64-bit Windows and nothing else. The files are not signed, so Windows may 
 - The size menu at the top goes from 75% to 300%, as far as your screen allows. **Auto** picks a size for the screen.
 - Hover over a control for a short explanation.
 
+## How the AI works
+
+Goa-Gen does not train AI on recordings or artists, and has no songs or samples inside. Every loop is written live, from your text and settings. It is not perfect, but it is enough as a starting point to give you some ideas.
+
+The AI models themselves are made by Google, OpenAI and Anthropic, who decide what those are trained on.
+
 ## AI providers
 
 **Claude and Codex without a key:** if Claude Code or the Codex command-line app is installed and signed in on this computer, the plugin connects through it. Open **API settings** and pick the provider's tab to see the connection, or to switch between the app and an API key. Requests count towards the limits of the account you are signed in to. To sign in, run `claude auth login` or `codex login` in a terminal.

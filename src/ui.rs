@@ -805,6 +805,9 @@ fn about(
     ui.label("A Goa trance sequencer that writes four-bar MIDI loops with Gemini, Codex and Claude, plays them with a built-in synth, and hands each sound to your DAW.");
     ui.add_space(6.);
     ui.label("API keys are kept in Windows Credential Manager. They are never saved in projects.");
+    ui.add_space(12.);
+    ui.label(RichText::new("How the AI works").font(strong(14.)));
+    ui.label("Goa-Gen does not train AI on recordings or artists, and has no songs or samples inside. Every loop is written live, from your text and settings. It is not perfect, but it is enough as a starting point to give you some ideas.");
     ui.add_space(16.);
     ui.label("For any suggestions feel free to contact me");
     ui.hyperlink_to(link(EMAIL), format!("mailto:{EMAIL}"))
