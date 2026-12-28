@@ -2,7 +2,17 @@
 
 Free and open source Goa trance MIDI generator for Windows x64. It writes four-bar loops with Gemini, Codex and Claude, plays them, and lets you drag each sound into your DAW. VST3 and CLAP instrument with stereo audio and one MIDI output.
 
-![Goa-Gen AI MIDI](docs/goa-gen.png)
+![Goa-Gen in its default skin, Original](docs/skin-original.png)
+
+*Original, the default skin. Pick another under Settings.*
+
+| Silver Box | Porcelain |
+| --- | --- |
+| ![Silver Box skin](docs/skin-silver-box.png) | ![Porcelain skin](docs/skin-porcelain.png) |
+| **Graphite** | **Emerald** |
+| ![Graphite skin](docs/skin-graphite.png) | ![Emerald skin](docs/skin-emerald.png) |
+
+Website: https://dakagoa.com/goagen/
 
 ## Install
 
