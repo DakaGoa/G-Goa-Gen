@@ -223,7 +223,7 @@ impl Plugin for GoaGen {
     fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         let params = self.params.clone();
         #[cfg(windows)]
-        let view = params.view.clone();
+        let shared = params.clone();
         let inner = create_egui_editor(
             params.editor.clone(),
             ui::Panel::default(),
@@ -236,7 +236,7 @@ impl Plugin for GoaGen {
             move |ctx, setter, ui| ui.draw(ctx, setter, &params),
         )?;
         #[cfg(windows)]
-        return Some(Box::new(windows_ui::Scaled::new(inner, view)));
+        return Some(Box::new(windows_ui::Scaled::new(inner, shared)));
         #[cfg(not(windows))]
         Some(inner)
     }

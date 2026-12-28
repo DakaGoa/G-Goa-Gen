@@ -1,5 +1,10 @@
 use super::*;
-use std::{any::Any, cell::RefCell, path::Path};
+use std::{
+    any::Any,
+    cell::RefCell,
+    path::Path,
+    time::{Duration, Instant},
+};
 use windows::{
     core::{implement, w, Ref, HSTRING, PCWSTR, PWSTR},
     Win32::{
@@ -140,12 +145,14 @@ unsafe impl Sync for Inner {}
 pub struct Scaled {
     inner: Arc<Inner>,
     view: Arc<View>,
+    params: Arc<Parameters>,
 }
 impl Scaled {
-    pub fn new(inner: Box<dyn Editor>, view: Arc<View>) -> Self {
+    pub fn new(inner: Box<dyn Editor>, params: Arc<Parameters>) -> Self {
         let editor = Self {
             inner: Arc::new(Inner(inner)),
-            view,
+            view: params.view.clone(),
+            params,
         };
         editor.set_scale_factor(1.);
         editor
@@ -194,6 +201,7 @@ impl Editor for Scaled {
                 frame,
                 inner: self.inner.clone(),
                 view: self.view.clone(),
+                params: self.params.clone(),
                 context,
                 handle: None,
                 hook: SetWindowsHookExW(
@@ -241,6 +249,7 @@ struct Open {
     frame: HWND,
     inner: Arc<Inner>,
     view: Arc<View>,
+    params: Arc<Parameters>,
     context: Arc<dyn GuiContext>,
     handle: Option<Box<dyn Any + Send>>,
     hook: Option<HHOOK>,
@@ -264,6 +273,8 @@ impl Open {
         if let Ok(child) = GetWindow(self.frame, GW_CHILD) {
             let _ = RevokeDragDrop(child);
             let _ = RegisterDragDrop(child, &IDropTarget::from(NoDrop));
+            let pace = Box::into_raw(Box::new(Pace::new(self.params.clone())));
+            let _ = SetWindowSubclass(child, Some(pace_proc), 1, pace as usize);
         }
     }
     /// The backend fixes its pixel density when it opens, so a new size needs a new inner window.
@@ -284,6 +295,61 @@ impl Open {
         self.inner.0.set_scale_factor(self.view.scale());
         self.fill();
     }
+}
+
+/// Decides which ticks of the frame timer draw. The framework draws on all of them, and some
+/// graphics drivers keep a CPU core busy for most of the time between two frames.
+struct Pace {
+    params: Arc<Parameters>,
+    /// Last message that was not a frame tick, such as mouse, keyboard or paint.
+    touched: Instant,
+    drawn: Instant,
+    step: f32,
+}
+impl Pace {
+    fn new(params: Arc<Parameters>) -> Self {
+        let now = Instant::now();
+        Self {
+            params,
+            touched: now,
+            drawn: now,
+            step: -1.,
+        }
+    }
+    fn due(&mut self, now: Instant) -> bool {
+        let step = self.params.step.load(Relaxed).floor();
+        let busy = self.params.store.0.try_lock().is_some_and(|w| w.busy);
+        // Long enough for tooltips and menu animations to finish after the last movement.
+        let active = now - self.touched < Duration::from_secs(1);
+        // Changes made elsewhere, such as automation or a finished request, show within half a second.
+        let wait = Duration::from_millis(if busy { 100 } else { 500 });
+        let due = active || step != self.step || now - self.drawn >= wait;
+        if due {
+            self.step = step;
+            self.drawn = now;
+        }
+        due
+    }
+}
+unsafe extern "system" fn pace_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    id: usize,
+    data: usize,
+) -> LRESULT {
+    let pace = data as *mut Pace;
+    match msg {
+        WM_TIMER if !(*pace).due(Instant::now()) => return LRESULT(0),
+        WM_TIMER => {}
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(pace_proc), id);
+            drop(Box::from_raw(pace));
+        }
+        _ => (*pace).touched = Instant::now(),
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
 }
 
 unsafe extern "system" fn frame_proc(
@@ -585,6 +651,30 @@ mod tests {
             drop(data);
             OleUninitialize();
         }
+    }
+    #[test]
+    fn an_idle_window_rests_and_wakes_for_input_playback_and_requests() {
+        let params = GoaGen::default().params;
+        let mut pace = Pace::new(params.clone());
+        let start = pace.touched;
+        // Frames drawn in one second of 15 ms ticks.
+        let mut second = |from: u64, each: &dyn Fn(u64)| {
+            (from..from + 66)
+                .filter(|tick| {
+                    each(*tick);
+                    pace.due(start + Duration::from_millis(tick * 15))
+                })
+                .count()
+        };
+        assert_eq!(second(0, &|_| ()), 66);
+        assert!(second(100, &|_| ()) <= 3);
+        params.store.0.lock().busy = true;
+        assert!((8..=11).contains(&second(200, &|_| ())));
+        params.store.0.lock().busy = false;
+        let playing = second(300, &|tick| params.step.store(tick as f32 * 0.15, Relaxed));
+        assert!((9..=13).contains(&playing));
+        pace.touched = start + Duration::from_secs(6);
+        assert!(pace.due(pace.touched));
     }
     #[test]
     fn abandoned_drag_drops_file() {
